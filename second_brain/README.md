@@ -10,7 +10,7 @@ Biblioteca de destaques e notas de livros e artigos. Roda como artefato no claud
 {
   "db": {"rules": [{"path": "", "read": "owner", "write": "owner"}]},
   "mcp": {"servers": [
-    {"server": "Readwise", "tools": ["readwise_list_highlights"]},
+    {"server": "Readwise", "tools": ["readwise_list_highlights", "reader_list_documents"]},
     {"server": "Google Drive", "tools": ["create_file"]}
   ]},
   "downloads": true

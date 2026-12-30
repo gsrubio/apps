@@ -55,6 +55,12 @@
   mark{background:var(--mark);color:inherit;border-radius:2px}
   .notice{background:var(--card);border:1px solid var(--accent);border-radius:8px;padding:10px 14px;margin-bottom:14px}
   .notice.error{border-color:var(--danger);color:var(--danger)}
+  .flip{min-height:130px;font-size:1.15rem;text-align:center;overflow-wrap:anywhere}
+  .option{text-align:left}
+  .option.right{border-color:var(--accent);border-width:2px;opacity:1}
+  .option.wrong{border-color:var(--danger);border-width:2px;opacity:1}
+  summary{cursor:pointer}
+  dd{margin:0 0 8px}
   .pick{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Source+Sans+3:wght@400;600&display=swap">
@@ -78,7 +84,11 @@ const PART_BYTES = 180000, BACKUP_DAYS = 30;
 const FIELDS = ["text","note","location","location_type","highlighted_at","book_id","tags","url","book_title","book_author","book_category","book_source","book_source_url","book_tags","book_document_note"];
 const TYPE_NAMES = {books:"Livro", articles:"Artigo", tweets:"Tweet", podcasts:"Podcast", supplementals:"Suplemento"};
 
-const state = {sources:new Map(), loaded:false, lastBackup:null, q:"", type:"", tag:"", author:"",
+// notas automáticas de dicionário, como "When (adverb) ..."
+const DICT_NOTE = /^\s*[^\n()]{1,40}\((?:noun|proper noun|verb|phrasal verb|adjective|adverb|preposition|pronoun|conjunction|interjection|determiner|article|abbreviation|idiom)\b[^)\n]*\)/i;
+const cleanNote = n => DICT_NOTE.test(n || "") ? "" : n || "";
+
+const state = {sources:new Map(), guides:new Map(), study:null, loaded:false, lastBackup:null, q:"", type:"", tag:"", author:"",
   scan:null, scanning:false, stop:false, picked:new Set(), pickFilter:""};
 let db = null, mcp = null, downloads = null;
 
@@ -140,8 +150,10 @@ async function load(){
     const items = [...d.items];
     for (let p = 1; p < (d.parts || 1); p++) items.push(...((docs.get(`${id}_p${p}`) || {}).items || []));
     const {parts, items:_, ...meta} = d;
-    state.sources.set(id, {...meta, id, parts:parts || 1, highlights:items});
+    state.sources.set(id, {...meta, id, parts:parts || 1, highlights:items.map(h => ({...h, note:cleanNote(h.note)}))});
   }
+  const guides = await db.collection("guides").limit(1000).get();
+  state.guides = new Map(guides.docs.map(d => [d.id, d.data()]));
   const b = await db.doc("meta/backup").get();
   state.lastBackup = b.exists ? b.data().at : null;
   state.loaded = true;
@@ -174,34 +186,86 @@ function addPage(map, results){
     if (!map.has(id)) map.set(id, {id, title:h.book_title || "Sem título", author:h.book_author || "",
       type:h.book_category || "other", origin:h.book_source || "", url:h.book_source_url || "",
       tags:tagNames(h.book_tags), docNote:h.book_document_note || "", highlights:[]});
-    if (h.text) map.get(id).highlights.push({id:h.id, text:h.text, note:h.note || "", location:h.location ?? null,
+    if (h.text) map.get(id).highlights.push({id:h.id, text:h.text, note:cleanNote(h.note), location:h.location ?? null,
       locationType:h.location_type || "", date:h.highlighted_at || "", tags:tagNames(h.tags), url:h.url || ""});
   }
 }
 const byPosition = (a,b) => (a.location ?? 0) - (b.location ?? 0) || String(a.date).localeCompare(String(b.date));
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// repete só quando o serviço pede para esperar
+async function call(tool, input){
+  for (let attempt = 0;; attempt++){
+    try { return (await mcp.callTool("Readwise", tool, input)).payload; }
+    catch (e){
+      const throttled = e.retryable || /429|rate.?limit|throttl/i.test(e.message || "");
+      if (!throttled || attempt >= 4) throw e;
+      say("O Readwise pediu uma pausa. Continuando em instantes…");
+      await sleep(e.retryAfterMs || 20000);
+    }
+  }
+}
+function urlKey(u){
+  try {
+    const x = new URL(u);
+    [...x.searchParams.keys()].filter(k => k.startsWith("utm_")).forEach(k => x.searchParams.delete(k));
+    return x.host.toLowerCase() + x.pathname.replace(/\/$/,"") + x.search;
+  } catch { return String(u || ""); }
+}
+async function loadArchive(){
+  const head = await db.doc("meta/archive").get(), urls = new Set();
+  if (!head.exists) return {urls, at:null, parts:0};
+  for (let p = 0; p < head.data().parts; p++){
+    const d = await db.doc(`meta/archive_${p}`).get();
+    if (d.exists) d.data().urls.forEach(u => urls.add(u));
+  }
+  return {urls, at:head.data().at, parts:head.data().parts};
+}
+// URLs dos artigos arquivados no Reader; a lista fica salva para as próximas leituras
+async function archivedArticles(){
+  const cache = await loadArchive(), started = new Date().toISOString();
+  let cursor = null, seen = 0;
+  do {
+    const input = {location:"archive", category:"article", limit:100, response_fields:["source_url"]};
+    if (cache.at) input.updated_after = new Date(Date.parse(cache.at) - 864e5).toISOString();
+    if (cursor) input.page_cursor = cursor;
+    const data = await call("reader_list_documents", input);
+    if (!data || !Array.isArray(data.results)) throw new Error("O Reader respondeu em um formato inesperado.");
+    for (const d of data.results) if (d.source_url) cache.urls.add(urlKey(d.source_url));
+    seen += data.results.length;
+    cursor = data.nextPageCursor;
+    say(`Lendo o arquivo do Reader: ${seen.toLocaleString("pt-BR")} de ${Number(data.count || seen).toLocaleString("pt-BR")} artigos…`);
+    if (state.stop && cursor) return null;
+    if (cursor) await sleep(3100); // limite de 20 chamadas por minuto
+  } while (cursor);
+  const all = [...cache.urls], parts = Math.ceil(all.length / 1000);
+  for (let p = 0; p < parts; p++) await db.doc(`meta/archive_${p}`).set({urls:all.slice(p * 1000, (p + 1) * 1000)});
+  await db.doc("meta/archive").set({at:started, parts});
+  return cache.urls;
+}
 async function scanReadwise(){
+  const archived = await archivedArticles();
+  if (!archived) return null;
   const map = new Map(); let page = 1, size = 1000, seen = 0;
   while (true){
-    let res;
-    try {
-      res = await mcp.callTool("Readwise","readwise_list_highlights",{page, page_size:size, response_fields:FIELDS});
-    } catch (e){
+    let data;
+    try { data = await call("readwise_list_highlights", {page, page_size:size, response_fields:FIELDS}); }
+    catch (e){
       // resposta grande demais: recomeça com páginas menores
       if (e.code === "response_too_large" && size > 125){ size = Math.floor(size / 2); page = 1; seen = 0; map.clear(); continue; }
-      if (e.retryable){
-        await new Promise(r => setTimeout(r, e.retryAfterMs || 5000));
-        res = await mcp.callTool("Readwise","readwise_list_highlights",{page, page_size:size, response_fields:FIELDS});
-      } else throw e;
+      throw e;
     }
-    const data = res.payload;
     if (!data || !Array.isArray(data.results)) throw new Error("O Readwise respondeu em um formato inesperado.");
     addPage(map, data.results);
     seen += data.results.length;
-    say(`Lendo o Readwise: ${seen.toLocaleString("pt-BR")} de ${Number(data.count || seen).toLocaleString("pt-BR")} destaques…`);
+    say(`Lendo destaques: ${seen.toLocaleString("pt-BR")} de ${Number(data.count || seen).toLocaleString("pt-BR")}…`);
     const complete = !data.next || !data.results.length;
     if (complete || state.stop){
-      for (const s of map.values()) s.highlights.sort(byPosition);
+      for (const [id,s] of map){
+        s.highlights.sort(byPosition);
+        const wanted = s.type === "books" || (s.type === "articles" && s.origin === "reader" && archived.has(urlKey(s.url)));
+        if (!wanted) map.delete(id);
+      }
       return {sources:map, complete};
     }
     page++;
@@ -210,10 +274,12 @@ async function scanReadwise(){
 async function startScan(){
   state.scanning = true; state.stop = false; render();
   try {
-    state.scan = await scanReadwise();
-    say(state.scan.complete
-      ? `Leitura concluída: ${plural(state.scan.sources.size,"fonte","fontes")} com destaques.`
-      : `Leitura interrompida. Aparecem só as fontes mais recentes, e as já salvas não serão atualizadas.`);
+    const scan = await scanReadwise();
+    if (!scan) say("Leitura interrompida.");
+    else {
+      state.scan = scan;
+      say(scan.complete ? "Leitura concluída." : "Leitura interrompida. Aparecem só as fontes mais recentes, e as já salvas não serão atualizadas.");
+    }
   } catch (e){ say(explain(e,"Readwise"), true); }
   state.scanning = false; render();
 }
@@ -232,17 +298,21 @@ async function saveMany(list, label){
 /* ---------- backup ---------- */
 function backupData(){
   return {app:"segundo-cerebro", version:1, exportedAt:new Date().toISOString(),
-    sources:[...state.sources.values()].map(({parts, ...s}) => s)};
+    sources:[...state.sources.values()].map(({parts, ...s}) => s), guides:[...state.guides.values()]};
 }
 function markdown(){
   const quote = t => String(t).split("\n").map(l => "> " + l).join("\n");
-  return [...state.sources.values()].sort((a,b) => a.title.localeCompare(b.title)).map(s => [
+  const guides = [...state.guides.values()].map(g => [`# Guia: ${g.title}`, g.intro,
+    ...g.chapters.map(c => `## ${c.title}\n\n${c.summary}\n\n${c.points.map(p => "- " + p).join("\n")}\n\nPara aplicar: ${c.apply}`),
+    "## Flashcards", ...g.cards.map(c => `**${c.q}** ${c.a}`),
+    "## Glossário", ...g.glossary.map(t => `**${t.term}**: ${t.def}`)].join("\n\n"));
+  return [...guides, ...[...state.sources.values()].sort((a,b) => a.title.localeCompare(b.title)).map(s => [
     `# ${s.title}`,
     [s.author, TYPE_NAMES[s.type] || s.type, s.tags.map(t => "#" + t.replace(/\s+/g,"-")).join(" ")].filter(Boolean).join(" · "),
     httpsUrl(s.url) || "",
     s.docNote,
     ...s.highlights.map(h => quote(h.text) + (h.note ? `\n\nNota: ${h.note}` : ""))
-  ].filter(Boolean).join("\n\n")).join("\n\n---\n\n") + "\n";
+  ].filter(Boolean).join("\n\n"))].join("\n\n---\n\n") + "\n";
 }
 const stamp = () => new Date().toISOString().slice(0,10);
 async function markBackup(){
@@ -275,7 +345,10 @@ async function importFile(file){
     const d = JSON.parse(await file.text());
     const ok = d && d.app === "segundo-cerebro" && Array.isArray(d.sources) && d.sources.every(s =>
       /^[\w-]+$/.test(s.id) && typeof s.title === "string" && Array.isArray(s.tags) && Array.isArray(s.highlights));
-    if (!ok) throw new Error("Esse arquivo não é um backup deste app.");
+    const guides = d && d.guides || [];
+    if (!ok || !guides.every(g => /^[\w-]+$/.test(g.bookId) && [g.chapters,g.cards,g.quiz,g.glossary].every(Array.isArray)))
+      throw new Error("Esse arquivo não é um backup deste app.");
+    for (const g of guides){ await db.doc(`guides/${g.bookId}`).set(g); state.guides.set(g.bookId, g); }
     if (await saveMany(d.sources, "Restaurando")) render();
   } catch (e){ say(e.message, true); }
 }
@@ -291,15 +364,68 @@ function sourceCard(s, q){
 function highlightCard(s, h, q, showSource){
   const where = h.location == null || h.locationType === "offset" || h.locationType === "order" ? ""
     : `${h.locationType === "page" ? "Página" : "Posição"} ${h.location}`;
-  const link = httpsUrl(h.url);
+  const meta = [showSource ? el("a",{href:`#f-${s.id}`}, s.title) : null, where, ...h.tags.map(t => el("span",{class:"tag"},t))].filter(Boolean);
   return el("div",{class:"card", "data-type":typeKey(s.type)},
     el("blockquote",null, marked(h.text,q)),
     h.note ? el("div",{class:"note"}, marked(h.note,q)) : null,
-    el("div",{class:"meta row"},
-      showSource ? el("a",{href:`#f-${s.id}`}, s.title) : null,
-      where, h.date ? new Date(h.date).toLocaleDateString("pt-BR") : "",
-      h.tags.map(t => el("span",{class:"tag"},t)),
-      link ? el("a",{href:link, target:"_blank", rel:"noopener"},"abrir") : null));
+    meta.length ? el("div",{class:"meta row"}, meta) : null);
+}
+
+/* ---------- guia de estudo ---------- */
+const guideCard = g => el("a",{class:"card", "data-type":"books", href:`#g-${g.bookId}`},
+  el("div",{class:"title"}, `Guia: ${g.title}`),
+  el("div",{class:"meta"}, `${g.author} · resumo, ${g.cards.length} flashcards e ${g.quiz.length} questões`));
+function flashcards(g){
+  const box = el("div",{class:"stack"});
+  let queue = g.cards.map((_,i) => i), missed = [], open = false;
+  const draw = () => {
+    if (!queue.length){
+      box.replaceChildren(el("p",null, missed.length ? `Você errou ${missed.length}.` : "Você acertou todos."),
+        el("div",{class:"row"}, missed.length ? el("button",{class:"primary", onclick:() => { queue = missed; missed = []; draw(); }},"Rever os errados") : null,
+          el("button",{onclick:() => { queue = g.cards.map((_,i) => i); missed = []; draw(); }},"Recomeçar")));
+      return;
+    }
+    const c = g.cards[queue[0]];
+    const next = wrong => { if (wrong) missed.push(queue[0]); queue = queue.slice(1); open = false; draw(); };
+    box.replaceChildren(
+      el("div",{class:"meta"}, `Faltam ${queue.length}`),
+      el("button",{class:"flip", onclick:() => { open = !open; draw(); }}, open ? c.a : c.q),
+      open ? el("div",{class:"row"}, el("button",{onclick:() => next(true)},"Errei"), el("button",{class:"primary", onclick:() => next(false)},"Acertei"))
+           : el("div",{class:"meta"},"Toque no cartão para ver a resposta."));
+  };
+  draw(); return box;
+}
+function quiz(g){
+  const score = el("p",{class:"meta", role:"status"});
+  let right = 0, done = 0;
+  return el("div",{class:"stack"}, g.quiz.map((item,n) => {
+    const why = el("div",{class:"meta"});
+    const buttons = item.options.map((o,i) => el("button",{class:"option", onclick:() => {
+      buttons.forEach(b => b.disabled = true);
+      buttons[item.answer].classList.add("right");
+      if (i !== item.answer) buttons[i].classList.add("wrong"); else right++;
+      why.textContent = (i === item.answer ? "Certo. " : "Errado. ") + item.why;
+      score.textContent = `${right} de ${++done} respondidas certas`;
+    }}, o));
+    return el("div",{class:"card stack"}, el("strong",null,`${n+1}. ${item.q}`), buttons, why);
+  }), score);
+}
+function guideView(g){
+  return [el("div",{class:"stack"},
+    el("p",null, el("a",{href:"#biblioteca"},"← Voltar")),
+    el("h2",null,`Guia de estudo: ${g.title}`),
+    el("div",{class:"meta"}, `${g.author} · escrito a partir dos seus ${g.highlights} destaques`),
+    el("p",null, g.intro),
+    state.sources.has(g.bookId) ? el("a",{href:`#f-${g.bookId}`},"Ver os destaques do livro") : null,
+    el("h2",null,"Resumo"),
+    g.chapters.map((c,i) => el("details",{class:"card", open:i === 0},
+      el("summary",{class:"title"}, c.title), el("p",null,c.summary),
+      el("ul",null, c.points.map(p => el("li",null,p))),
+      el("p",{class:"note"}, `Para aplicar: ${c.apply}`))),
+    el("h2",null,"Flashcards"), flashcards(g),
+    el("h2",null,"Quiz"), quiz(g),
+    el("h2",null,"Glossário"),
+    el("dl",{class:"card"}, g.glossary.map(t => [el("dt",null, el("strong",null,t.term)), el("dd",null,t.def)])))];
 }
 
 function libraryResults(){
@@ -327,7 +453,8 @@ function select(id, label, key, options){
 }
 function libraryView(){
   const all = [...state.sources.values()];
-  if (!all.length) return [el("p",null,"Sua biblioteca está vazia. Comece trazendo alguns livros e artigos do Readwise."),
+  const guides = [...state.guides.values()].map(guideCard);
+  if (!all.length) return [el("div",{class:"stack"}, guides), el("p",null,"Sua biblioteca está vazia. Comece trazendo alguns livros e artigos do Readwise."),
     el("div",{class:"row"}, el("button",{class:"primary", onclick:() => location.hash = "importar"},"Importar do Readwise"))];
   const uniq = a => [...new Set(a)].filter(Boolean).sort((x,y) => x.localeCompare(y)).map(v => [v,v]);
   const old = !state.lastBackup || Date.now() - Date.parse(state.lastBackup) > BACKUP_DAYS * 864e5;
@@ -340,6 +467,7 @@ function libraryView(){
       select("f-type","Todos os tipos","type", uniq(all.map(s => s.type)).map(([v]) => [v, TYPE_NAMES[v] || v])),
       select("f-author","Todos os autores","author", uniq(all.map(s => s.author))),
       select("f-tag","Todas as tags","tag", uniq(all.flatMap(s => [...s.tags, ...s.highlights.flatMap(h => h.tags)])))),
+    guides.length ? el("div",{class:"stack filters"}, guides) : null,
     el("div",{class:"stack", id:"results"}, libraryResults())];
 }
 function sourceView(s){
@@ -353,6 +481,7 @@ function sourceView(s){
   return [el("div",{class:"stack"},
     el("p",null, el("a",{href:"#biblioteca"},"← Voltar")),
     sourceCard(s),
+    state.guides.has(s.id) ? guideCard(state.guides.get(s.id)) : null,
     link ? el("a",{href:link, target:"_blank", rel:"noopener"},"Abrir o original") : null,
     s.docNote ? el("div",{class:"card note"}, s.docNote) : null,
     s.highlights.map(h => highlightCard(s,h,"",false)),
@@ -364,12 +493,17 @@ function pickList(){
     (!f || norm(`${s.title} ${s.author} ${TYPE_NAMES[s.type] || s.type}`).includes(f)));
   list.sort((a,b) => String(latest(b)).localeCompare(String(latest(a))));
   if (!list.length) return [el("p",null,"Nenhuma fonte nova aqui.")];
-  return [...list.slice(0,200).map(s => el("label",{class:"card pick", "data-type":typeKey(s.type)},
+  const group = (title, items) => items.length ? [el("h2",null,`${title} (${items.length})`), ...items.slice(0,150).map(pickRow),
+    items.length > 150 ? el("p",{class:"meta"},`Mostrando 150 de ${items.length}. Use o filtro para achar os outros.`) : null] : [];
+  return [...group("Livros: marque os que você já leu", list.filter(s => s.type === "books")),
+    ...group("Artigos arquivados no Reader", list.filter(s => s.type === "articles"))];
+}
+function pickRow(s){
+  return el("label",{class:"card pick", "data-type":typeKey(s.type)},
       el("input",{type:"checkbox", id:`p-${s.id}`, checked:state.picked.has(s.id), onchange:e => {
         e.target.checked ? state.picked.add(s.id) : state.picked.delete(s.id); updatePickButton(); }}),
       el("span",null, el("span",{class:"title"}, s.title), el("br"),
-        el("span",{class:"meta"}, `${s.author || "Autor desconhecido"} · ${TYPE_NAMES[s.type] || s.type} · ${plural(s.highlights.length,"destaque","destaques")}`)))),
-    list.length > 200 ? el("p",{class:"meta"},`Mostrando 200 de ${list.length}. Use o filtro para achar as outras.`) : null];
+        el("span",{class:"meta"}, `${s.author || "Autor desconhecido"} · ${TYPE_NAMES[s.type] || s.type} · ${plural(s.highlights.length,"destaque","destaques")}`)));
 }
 const latest = s => s.highlights.reduce((m,h) => h.date > m ? h.date : m, "");
 function updatePickButton(){
@@ -379,7 +513,7 @@ function updatePickButton(){
 function importView(){
   if (!mcp) return [el("p",null,"A conexão com o Readwise não está disponível aqui. Abra esta página pelo claude.ai, com o conector Readwise ativo.")];
   if (state.scanning) return [el("div",{class:"row"}, el("button",{onclick:e => { state.stop = true; e.target.disabled = true; }},"Parar e usar o que já veio"))];
-  const out = [el("p",null,"Primeiro a página lê seus destaques no Readwise. Depois você escolhe quais livros e artigos guardar aqui."),
+  const out = [el("p",null,"A página lê seu arquivo do Reader e seus destaques. Aparecem os artigos arquivados e os livros, e você escolhe o que guardar. O Readwise não informa quais livros foram terminados, então marque os que já leu. A primeira leitura leva uns 3 minutos."),
     el("div",{class:"row"}, el("button",{class:state.scan ? "" : "primary", onclick:startScan}, state.scan ? "Ler de novo" : "Ler o Readwise"))];
   if (!state.scan) return out;
   const stale = state.scan.complete ? [...state.sources.keys()].filter(id => state.scan.sources.has(id)) : [];
@@ -404,9 +538,9 @@ function backupView(){
   return [el("div",{class:"stack"},
     el("p",null, state.lastBackup ? `Último backup: ${new Date(state.lastBackup).toLocaleString("pt-BR")}.` : "Nenhum backup feito ainda."),
     el("div",{class:"row"},
-      downloads ? el("button",{class:"primary", disabled:!n, onclick:() => exportFile("json")},"Baixar JSON") : null,
-      downloads ? el("button",{disabled:!n, onclick:() => exportFile("md")},"Baixar Markdown") : null,
-      mcp ? el("button",{disabled:!n, onclick:e => exportDrive(e.target)},"Salvar no Google Drive") : null),
+      downloads ? el("button",{class:"primary", disabled:!n && !state.guides.size, onclick:() => exportFile("json")},"Baixar JSON") : null,
+      downloads ? el("button",{disabled:!n && !state.guides.size, onclick:() => exportFile("md")},"Baixar Markdown") : null,
+      mcp ? el("button",{disabled:!n && !state.guides.size, onclick:e => exportDrive(e.target)},"Salvar no Google Drive") : null),
     el("h2",null,"Restaurar"),
     el("p",null,"Escolha um arquivo JSON de backup. Fontes com o mesmo identificador são substituídas."),
     el("input",{type:"file", id:"restore", accept:".json,application/json", "aria-label":"Arquivo de backup",
@@ -416,11 +550,12 @@ function backupView(){
 function render(){
   const h = location.hash.slice(1) || "biblioteca";
   const source = h.startsWith("f-") ? state.sources.get(h.slice(2)) : null;
-  const page = source ? "fonte" : ["importar","backup"].includes(h) ? h : "biblioteca";
+  const guide = h.startsWith("g-") ? state.guides.get(h.slice(2)) : null;
+  const page = guide ? "guia" : source ? "fonte" : ["importar","backup"].includes(h) ? h : "biblioteca";
   document.querySelectorAll("[data-nav]").forEach(a => a.toggleAttribute("aria-current", false));
   const cur = document.querySelector(`[data-nav="${page}"]`); if (cur) cur.setAttribute("aria-current","page");
   if (!state.loaded) return;
-  const view = page === "fonte" ? sourceView(source) : page === "importar" ? importView()
+  const view = page === "guia" ? guideView(guide) : page === "fonte" ? sourceView(source) : page === "importar" ? importView()
     : page === "backup" ? backupView() : libraryView();
   $("view").replaceChildren(...view.filter(Boolean));
   updatePickButton();
