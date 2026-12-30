@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Segundo cérebro</title>
+<meta name="claude:search" content="Biblioteca pessoal de destaques e notas de livros e artigos, importados do Readwise. Permite buscar, filtrar por tipo, autor e tag, e fazer backup. Layout de fichário de leitura, também chamado de second brain ou commonplace book.">
+<style>
+  /* Layout: fichário de leitura. Uma coluna, lombada colorida por tipo de fonte. */
+  :root{
+    --bg:#f3f5f4; --card:#ffffff; --ink:#16201d; --soft:#5c6b66; --line:#d8dfdc;
+    --accent:#0f6b57; --mark:#ffe58a; --book:#7a4e9e; --article:#0f6b57; --other:#a3621a; --danger:#a82f2f;
+    --display:"Fraunces",Georgia,serif; --body:"Source Sans 3",system-ui,sans-serif;
+  }
+  @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+    --bg:#101513; --card:#18201d; --ink:#e6ece9; --soft:#9aaba5; --line:#2b3733;
+    --accent:#5cc7ab; --mark:#6b5a12; --book:#b58bd8; --article:#5cc7ab; --other:#dba057; --danger:#f08a8a; color-scheme:dark;
+  }}
+  :root[data-theme="dark"]{
+    --bg:#101513; --card:#18201d; --ink:#e6ece9; --soft:#9aaba5; --line:#2b3733;
+    --accent:#5cc7ab; --mark:#6b5a12; --book:#b58bd8; --article:#5cc7ab; --other:#dba057; --danger:#f08a8a; color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 var(--body)}
+  main{max-width:760px;margin:0 auto;padding:20px 16px 64px}
+  h1,h2{font-family:var(--display);text-wrap:balance;line-height:1.2;margin:0}
+  h1{font-size:1.6rem} h2{font-size:1.2rem}
+  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
+  nav{display:flex;gap:4px}
+  nav a{padding:6px 12px;border-radius:999px;color:var(--soft);text-decoration:none}
+  nav a[aria-current="page"]{background:var(--accent);color:var(--bg)}
+  a{color:var(--accent)}
+  input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;max-width:100%}
+  input[type="search"]{width:100%}
+  input[type="checkbox"]{width:18px;height:18px;flex:none;accent-color:var(--accent)}
+  button{cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+  button.danger{color:var(--danger)}
+  button:disabled{opacity:.55;cursor:default}
+  :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .stack{display:flex;flex-direction:column;gap:10px}
+  .filters{margin:8px 0 16px}
+  .filters select{flex:1 1 150px;min-width:0}
+  .card{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--spine,var(--line));border-radius:8px;padding:12px 14px;overflow-wrap:anywhere}
+  .card[data-type="books"]{--spine:var(--book)}
+  .card[data-type="articles"]{--spine:var(--article)}
+  .card[data-type="other"]{--spine:var(--other)}
+  a.card{display:block;color:inherit;text-decoration:none}
+  .title{font-family:var(--display);font-size:1.08rem;line-height:1.3}
+  .meta{color:var(--soft);font-size:.9rem;font-variant-numeric:tabular-nums}
+  .tag{border:1px solid var(--line);border-radius:999px;padding:0 8px;font-size:.82rem;color:var(--soft)}
+  blockquote{margin:0;white-space:pre-wrap}
+  .note{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);color:var(--soft);white-space:pre-wrap}
+  mark{background:var(--mark);color:inherit;border-radius:2px}
+  .notice{background:var(--card);border:1px solid var(--accent);border-radius:8px;padding:10px 14px;margin-bottom:14px}
+  .notice.error{border-color:var(--danger);color:var(--danger)}
+  .pick{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Source+Sans+3:wght@400;600&display=swap">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Segundo cérebro</h1>
+    <nav>
+      <a href="#biblioteca" data-nav="biblioteca">Biblioteca</a>
+      <a href="#importar" data-nav="importar">Importar</a>
+      <a href="#backup" data-nav="backup">Backup</a>
+    </nav>
+  </header>
+  <div id="status" role="status"></div>
+  <section id="view"></section>
+</main>
+<script>
+"use strict";
+const PART_BYTES = 180000, BACKUP_DAYS = 30;
+const FIELDS = ["text","note","location","location_type","highlighted_at","book_id","tags","url","book_title","book_author","book_category","book_source","book_source_url","book_tags","book_document_note"];
+const TYPE_NAMES = {books:"Livro", articles:"Artigo", tweets:"Tweet", podcasts:"Podcast", supplementals:"Suplemento"};
+
+const state = {sources:new Map(), loaded:false, lastBackup:null, q:"", type:"", tag:"", author:"",
+  scan:null, scanning:false, stop:false, picked:new Set(), pickFilter:""};
+let db = null, mcp = null, downloads = null;
+
+const $ = id => document.getElementById(id);
+function el(tag, attrs, ...kids){
+  const n = document.createElement(tag);
+  for (const [k,v] of Object.entries(attrs || {})){
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "class") n.className = v;
+    else if (k in n && typeof v !== "string") n[k] = v;
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  n.append(...kids.flat().filter(k => k != null && k !== false));
+  return n;
+}
+const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+const typeKey = t => t === "books" || t === "articles" ? t : "other";
+const plural = (n,one,many) => `${n.toLocaleString("pt-BR")} ${n === 1 ? one : many}`;
+const httpsUrl = u => typeof u === "string" && u.startsWith("https://") ? u : null;
+
+function marked(text, q){
+  text = String(text || "");
+  if (!q) return [text];
+  // posição no texto sem acentos -> posição no texto original
+  let plain = ""; const map = [];
+  for (let i = 0; i < text.length; i++) for (const c of norm(text[i])){ plain += c; map.push(i); }
+  const out = []; let from = 0, at = 0;
+  while ((at = plain.indexOf(q, at)) !== -1){
+    const a = map[at], b = map[at + q.length - 1] + 1;
+    if (a >= from){ out.push(text.slice(from,a), el("mark",null,text.slice(a,b))); from = b; }
+    at += q.length;
+  }
+  out.push(text.slice(from));
+  return out;
+}
+
+function say(msg, isError){
+  $("status").replaceChildren(msg ? el("div",{class:"notice" + (isError ? " error" : "")}, msg) : "");
+}
+function explain(e, server){
+  const c = e && e.code;
+  if (c === "server_not_connected" || c === "needs_reauth" || c === "selection_required")
+    return `${server} não está disponível. Confira a conexão em claude.ai, em Configurações > Conectores, e tente de novo.`;
+  if (c === "not_in_manifest" || c === "approval_required" || c === "consent_required")
+    return `A página não tem permissão para usar o ${server}. Permita o acesso e tente de novo.`;
+  if (c === "declined") return "Download cancelado.";
+  if (c === "quota_exceeded") return "O banco da página está cheio. Remova algumas fontes.";
+  return `Algo falhou (${c || "erro"}): ${e && e.message || e}`;
+}
+
+/* ---------- banco ---------- */
+async function load(){
+  const snap = await db.collection("sources").limit(1000).get();
+  const docs = new Map(snap.docs.map(d => [d.id, d.data()]));
+  state.sources.clear();
+  for (const [id,d] of docs){
+    if (d.partOf) continue;
+    const items = [...d.items];
+    for (let p = 1; p < (d.parts || 1); p++) items.push(...((docs.get(`${id}_p${p}`) || {}).items || []));
+    const {parts, items:_, ...meta} = d;
+    state.sources.set(id, {...meta, id, parts:parts || 1, highlights:items});
+  }
+  const b = await db.doc("meta/backup").get();
+  state.lastBackup = b.exists ? b.data().at : null;
+  state.loaded = true;
+}
+async function saveSource(s){
+  const enc = new TextEncoder(), chunks = [[]]; let size = 0;
+  for (const h of s.highlights){
+    const n = enc.encode(JSON.stringify(h)).length + 1;
+    if (size + n > PART_BYTES && chunks.at(-1).length){ chunks.push([]); size = 0; }
+    chunks.at(-1).push(h); size += n;
+  }
+  const old = state.sources.get(s.id);
+  const {id, highlights, parts, ...meta} = s;
+  for (let p = 1; p < chunks.length; p++) await db.doc(`sources/${id}_p${p}`).set({partOf:id, items:chunks[p]});
+  await db.doc(`sources/${id}`).set({...meta, parts:chunks.length, items:chunks[0]});
+  for (let p = chunks.length; old && p < old.parts; p++) await db.doc(`sources/${id}_p${p}`).delete();
+  state.sources.set(id, {...s, parts:chunks.length});
+}
+async function removeSource(s){
+  await db.doc(`sources/${s.id}`).delete();
+  for (let p = 1; p < s.parts; p++) await db.doc(`sources/${s.id}_p${p}`).delete();
+  state.sources.delete(s.id);
+}
+
+/* ---------- Readwise ---------- */
+const tagNames = t => (t || []).map(x => typeof x === "string" ? x : x.name).filter(Boolean);
+function addPage(map, results){
+  for (const h of results){
+    const id = String(h.book_id);
+    if (!map.has(id)) map.set(id, {id, title:h.book_title || "Sem título", author:h.book_author || "",
+      type:h.book_category || "other", origin:h.book_source || "", url:h.book_source_url || "",
+      tags:tagNames(h.book_tags), docNote:h.book_document_note || "", highlights:[]});
+    if (h.text) map.get(id).highlights.push({id:h.id, text:h.text, note:h.note || "", location:h.location ?? null,
+      locationType:h.location_type || "", date:h.highlighted_at || "", tags:tagNames(h.tags), url:h.url || ""});
+  }
+}
+const byPosition = (a,b) => (a.location ?? 0) - (b.location ?? 0) || String(a.date).localeCompare(String(b.date));
+
+async function scanReadwise(){
+  const map = new Map(); let page = 1, size = 1000, seen = 0;
+  while (true){
+    let res;
+    try {
+      res = await mcp.callTool("Readwise","readwise_list_highlights",{page, page_size:size, response_fields:FIELDS});
+    } catch (e){
+      // resposta grande demais: recomeça com páginas menores
+      if (e.code === "response_too_large" && size > 125){ size = Math.floor(size / 2); page = 1; seen = 0; map.clear(); continue; }
+      if (e.retryable){
+        await new Promise(r => setTimeout(r, e.retryAfterMs || 5000));
+        res = await mcp.callTool("Readwise","readwise_list_highlights",{page, page_size:size, response_fields:FIELDS});
+      } else throw e;
+    }
+    const data = res.payload;
+    if (!data || !Array.isArray(data.results)) throw new Error("O Readwise respondeu em um formato inesperado.");
+    addPage(map, data.results);
+    seen += data.results.length;
+    say(`Lendo o Readwise: ${seen.toLocaleString("pt-BR")} de ${Number(data.count || seen).toLocaleString("pt-BR")} destaques…`);
+    const complete = !data.next || !data.results.length;
+    if (complete || state.stop){
+      for (const s of map.values()) s.highlights.sort(byPosition);
+      return {sources:map, complete};
+    }
+    page++;
+  }
+}
+async function startScan(){
+  state.scanning = true; state.stop = false; render();
+  try {
+    state.scan = await scanReadwise();
+    say(state.scan.complete
+      ? `Leitura concluída: ${plural(state.scan.sources.size,"fonte","fontes")} com destaques.`
+      : `Leitura interrompida. Aparecem só as fontes mais recentes, e as já salvas não serão atualizadas.`);
+  } catch (e){ say(explain(e,"Readwise"), true); }
+  state.scanning = false; render();
+}
+async function saveMany(list, label){
+  try {
+    let i = 0;
+    for (const s of list){
+      say(`${label} ${++i} de ${list.length}…`);
+      await saveSource({...s, syncedAt:new Date().toISOString()});
+    }
+    say(`Pronto: ${plural(list.length,"fonte salva","fontes salvas")}.`);
+    return true;
+  } catch (e){ say(explain(e,"Banco"), true); return false; }
+}
+
+/* ---------- backup ---------- */
+function backupData(){
+  return {app:"segundo-cerebro", version:1, exportedAt:new Date().toISOString(),
+    sources:[...state.sources.values()].map(({parts, ...s}) => s)};
+}
+function markdown(){
+  const quote = t => String(t).split("\n").map(l => "> " + l).join("\n");
+  return [...state.sources.values()].sort((a,b) => a.title.localeCompare(b.title)).map(s => [
+    `# ${s.title}`,
+    [s.author, TYPE_NAMES[s.type] || s.type, s.tags.map(t => "#" + t.replace(/\s+/g,"-")).join(" ")].filter(Boolean).join(" · "),
+    httpsUrl(s.url) || "",
+    s.docNote,
+    ...s.highlights.map(h => quote(h.text) + (h.note ? `\n\nNota: ${h.note}` : ""))
+  ].filter(Boolean).join("\n\n")).join("\n\n---\n\n") + "\n";
+}
+const stamp = () => new Date().toISOString().slice(0,10);
+async function markBackup(){
+  state.lastBackup = new Date().toISOString();
+  await db.doc("meta/backup").set({at:state.lastBackup});
+}
+async function exportFile(kind){
+  try {
+    await downloads.save(kind === "json"
+      ? {filename:`segundo-cerebro-${stamp()}.json`, data:JSON.stringify(backupData(),null,1)}
+      : {filename:`segundo-cerebro-${stamp()}.md`, data:markdown()});
+    if (kind === "json") await markBackup();
+    say("Arquivo salvo."); render();
+  } catch (e){ say(explain(e,"download"), true); }
+}
+async function exportDrive(btn){
+  btn.disabled = true; say("Enviando para o Google Drive…");
+  try {
+    await mcp.callTool("Google Drive","create_file",{title:`segundo-cerebro-${stamp()}.json`,
+      textContent:JSON.stringify(backupData()), contentMimeType:"application/json", disableConversionToGoogleType:true});
+    await markBackup();
+    say("Backup salvo no seu Google Drive."); render();
+  } catch (e){
+    say(explain(e,"Google Drive") + " Antes de repetir, veja no Drive se o arquivo já foi criado.", true);
+    btn.disabled = false;
+  }
+}
+async function importFile(file){
+  try {
+    const d = JSON.parse(await file.text());
+    const ok = d && d.app === "segundo-cerebro" && Array.isArray(d.sources) && d.sources.every(s =>
+      /^[\w-]+$/.test(s.id) && typeof s.title === "string" && Array.isArray(s.tags) && Array.isArray(s.highlights));
+    if (!ok) throw new Error("Esse arquivo não é um backup deste app.");
+    if (await saveMany(d.sources, "Restaurando")) render();
+  } catch (e){ say(e.message, true); }
+}
+
+/* ---------- telas ---------- */
+function sourceCard(s, q){
+  return el("a",{class:"card", "data-type":typeKey(s.type), href:`#f-${s.id}`},
+    el("div",{class:"title"}, marked(s.title,q)),
+    el("div",{class:"meta"}, marked(s.author || "Autor desconhecido",q),
+      ` · ${TYPE_NAMES[s.type] || s.type} · ${plural(s.highlights.length,"destaque","destaques")}`),
+    s.tags.length ? el("div",{class:"row"}, s.tags.map(t => el("span",{class:"tag"},t))) : null);
+}
+function highlightCard(s, h, q, showSource){
+  const where = h.location == null || h.locationType === "offset" || h.locationType === "order" ? ""
+    : `${h.locationType === "page" ? "Página" : "Posição"} ${h.location}`;
+  const link = httpsUrl(h.url);
+  return el("div",{class:"card", "data-type":typeKey(s.type)},
+    el("blockquote",null, marked(h.text,q)),
+    h.note ? el("div",{class:"note"}, marked(h.note,q)) : null,
+    el("div",{class:"meta row"},
+      showSource ? el("a",{href:`#f-${s.id}`}, s.title) : null,
+      where, h.date ? new Date(h.date).toLocaleDateString("pt-BR") : "",
+      h.tags.map(t => el("span",{class:"tag"},t)),
+      link ? el("a",{href:link, target:"_blank", rel:"noopener"},"abrir") : null));
+}
+
+function libraryResults(){
+  const q = norm(state.q.trim());
+  const all = [...state.sources.values()].filter(s =>
+    (!state.type || s.type === state.type) && (!state.author || s.author === state.author) &&
+    (!state.tag || s.tags.includes(state.tag) || s.highlights.some(h => h.tags.includes(state.tag))))
+    .sort((a,b) => a.title.localeCompare(b.title));
+  if (!all.length) return [el("p",null,"Nada com esses filtros.")];
+  if (!q) return all.map(s => sourceCard(s));
+  const titles = all.filter(s => norm(s.title + " " + s.author).includes(q));
+  const hits = [];
+  for (const s of all) for (const h of s.highlights)
+    if (norm(`${h.text}\n${h.note}\n${h.tags.join(" ")}`).includes(q)) hits.push([s,h]);
+  if (!titles.length && !hits.length) return [el("p",null,`Nada encontrado para “${state.q}”.`)];
+  return [...titles.map(s => sourceCard(s,q)),
+    hits.length ? el("h2",null, plural(hits.length,"destaque encontrado","destaques encontrados")) : null,
+    ...hits.slice(0,100).map(([s,h]) => highlightCard(s,h,q,true)),
+    hits.length > 100 ? el("p",{class:"meta"},"Mostrando os primeiros 100. Refine a busca para ver o resto.") : null];
+}
+function select(id, label, key, options){
+  return el("select",{id, "aria-label":label, onchange:e => { state[key] = e.target.value; $("results").replaceChildren(...libraryResults().filter(Boolean)); }},
+    el("option",{value:""}, label),
+    options.map(([v,t]) => el("option",{value:v, selected:state[key] === v}, t)));
+}
+function libraryView(){
+  const all = [...state.sources.values()];
+  if (!all.length) return [el("p",null,"Sua biblioteca está vazia. Comece trazendo alguns livros e artigos do Readwise."),
+    el("div",{class:"row"}, el("button",{class:"primary", onclick:() => location.hash = "importar"},"Importar do Readwise"))];
+  const uniq = a => [...new Set(a)].filter(Boolean).sort((x,y) => x.localeCompare(y)).map(v => [v,v]);
+  const old = !state.lastBackup || Date.now() - Date.parse(state.lastBackup) > BACKUP_DAYS * 864e5;
+  return [
+    old ? el("div",{class:"notice"}, state.lastBackup ? `Seu último backup tem mais de ${BACKUP_DAYS} dias. ` : "Você ainda não fez backup. ",
+      el("a",{href:"#backup"},"Fazer backup")) : null,
+    el("input",{type:"search", id:"q", placeholder:"Buscar em destaques, notas, títulos e autores", "aria-label":"Buscar", value:state.q,
+      oninput:e => { state.q = e.target.value; $("results").replaceChildren(...libraryResults().filter(Boolean)); }}),
+    el("div",{class:"row filters"},
+      select("f-type","Todos os tipos","type", uniq(all.map(s => s.type)).map(([v]) => [v, TYPE_NAMES[v] || v])),
+      select("f-author","Todos os autores","author", uniq(all.map(s => s.author))),
+      select("f-tag","Todas as tags","tag", uniq(all.flatMap(s => [...s.tags, ...s.highlights.flatMap(h => h.tags)])))),
+    el("div",{class:"stack", id:"results"}, libraryResults())];
+}
+function sourceView(s){
+  const link = httpsUrl(s.url);
+  const remove = el("button",{class:"danger", onclick:async () => {
+    if (remove.dataset.sure !== "1"){ remove.dataset.sure = "1"; remove.textContent = "Clique de novo para remover"; return; }
+    remove.disabled = true;
+    try { await removeSource(s); say("Fonte removida daqui. No Readwise nada mudou."); location.hash = "biblioteca"; }
+    catch (e){ say(explain(e,"Banco"), true); remove.disabled = false; }
+  }},"Remover da biblioteca");
+  return [el("div",{class:"stack"},
+    el("p",null, el("a",{href:"#biblioteca"},"← Voltar")),
+    sourceCard(s),
+    link ? el("a",{href:link, target:"_blank", rel:"noopener"},"Abrir o original") : null,
+    s.docNote ? el("div",{class:"card note"}, s.docNote) : null,
+    s.highlights.map(h => highlightCard(s,h,"",false)),
+    el("div",{class:"row"}, remove))];
+}
+function pickList(){
+  const f = norm(state.pickFilter.trim());
+  const list = [...state.scan.sources.values()].filter(s => s.highlights.length && !state.sources.has(s.id) &&
+    (!f || norm(`${s.title} ${s.author} ${TYPE_NAMES[s.type] || s.type}`).includes(f)));
+  list.sort((a,b) => String(latest(b)).localeCompare(String(latest(a))));
+  if (!list.length) return [el("p",null,"Nenhuma fonte nova aqui.")];
+  return [...list.slice(0,200).map(s => el("label",{class:"card pick", "data-type":typeKey(s.type)},
+      el("input",{type:"checkbox", id:`p-${s.id}`, checked:state.picked.has(s.id), onchange:e => {
+        e.target.checked ? state.picked.add(s.id) : state.picked.delete(s.id); updatePickButton(); }}),
+      el("span",null, el("span",{class:"title"}, s.title), el("br"),
+        el("span",{class:"meta"}, `${s.author || "Autor desconhecido"} · ${TYPE_NAMES[s.type] || s.type} · ${plural(s.highlights.length,"destaque","destaques")}`)))),
+    list.length > 200 ? el("p",{class:"meta"},`Mostrando 200 de ${list.length}. Use o filtro para achar as outras.`) : null];
+}
+const latest = s => s.highlights.reduce((m,h) => h.date > m ? h.date : m, "");
+function updatePickButton(){
+  const b = $("save-picked"); if (!b) return;
+  b.textContent = `Salvar ${plural(state.picked.size,"fonte","fontes")}`; b.disabled = !state.picked.size;
+}
+function importView(){
+  if (!mcp) return [el("p",null,"A conexão com o Readwise não está disponível aqui. Abra esta página pelo claude.ai, com o conector Readwise ativo.")];
+  if (state.scanning) return [el("div",{class:"row"}, el("button",{onclick:e => { state.stop = true; e.target.disabled = true; }},"Parar e usar o que já veio"))];
+  const out = [el("p",null,"Primeiro a página lê seus destaques no Readwise. Depois você escolhe quais livros e artigos guardar aqui."),
+    el("div",{class:"row"}, el("button",{class:state.scan ? "" : "primary", onclick:startScan}, state.scan ? "Ler de novo" : "Ler o Readwise"))];
+  if (!state.scan) return out;
+  const stale = state.scan.complete ? [...state.sources.keys()].filter(id => state.scan.sources.has(id)) : [];
+  if (stale.length) out.push(el("p",null, el("button",{onclick:async () => {
+      if (await saveMany(stale.map(id => state.scan.sources.get(id)), "Atualizando")) render();
+    }}, `Atualizar ${plural(stale.length,"fonte já salva","fontes já salvas")}`)));
+  out.push(el("h2",null,"Escolha o que guardar"),
+    el("div",{class:"row filters"},
+      el("input",{type:"search", id:"pf", placeholder:"Filtrar por título, autor ou tipo (livro, artigo)", "aria-label":"Filtrar fontes", value:state.pickFilter,
+        oninput:e => { state.pickFilter = e.target.value; $("picks").replaceChildren(...pickList().filter(Boolean)); }}),
+      el("button",{class:"primary", id:"save-picked", onclick:async e => {
+        e.target.disabled = true;
+        if (await saveMany([...state.picked].map(id => state.scan.sources.get(id)).filter(Boolean), "Salvando")){
+          state.picked.clear(); location.hash = "biblioteca";
+        } else updatePickButton();
+      }})),
+    el("div",{class:"stack", id:"picks"}, pickList()));
+  return out;
+}
+function backupView(){
+  const n = state.sources.size;
+  return [el("div",{class:"stack"},
+    el("p",null, state.lastBackup ? `Último backup: ${new Date(state.lastBackup).toLocaleString("pt-BR")}.` : "Nenhum backup feito ainda."),
+    el("div",{class:"row"},
+      downloads ? el("button",{class:"primary", disabled:!n, onclick:() => exportFile("json")},"Baixar JSON") : null,
+      downloads ? el("button",{disabled:!n, onclick:() => exportFile("md")},"Baixar Markdown") : null,
+      mcp ? el("button",{disabled:!n, onclick:e => exportDrive(e.target)},"Salvar no Google Drive") : null),
+    el("h2",null,"Restaurar"),
+    el("p",null,"Escolha um arquivo JSON de backup. Fontes com o mesmo identificador são substituídas."),
+    el("input",{type:"file", id:"restore", accept:".json,application/json", "aria-label":"Arquivo de backup",
+      onchange:e => e.target.files[0] && importFile(e.target.files[0])}))];
+}
+
+function render(){
+  const h = location.hash.slice(1) || "biblioteca";
+  const source = h.startsWith("f-") ? state.sources.get(h.slice(2)) : null;
+  const page = source ? "fonte" : ["importar","backup"].includes(h) ? h : "biblioteca";
+  document.querySelectorAll("[data-nav]").forEach(a => a.toggleAttribute("aria-current", false));
+  const cur = document.querySelector(`[data-nav="${page}"]`); if (cur) cur.setAttribute("aria-current","page");
+  if (!state.loaded) return;
+  const view = page === "fonte" ? sourceView(source) : page === "importar" ? importView()
+    : page === "backup" ? backupView() : libraryView();
+  $("view").replaceChildren(...view.filter(Boolean));
+  updatePickButton();
+}
+
+async function start(){
+  addEventListener("hashchange", () => { render(); scrollTo(0,0); });
+  say("Carregando sua biblioteca…");
+  const use = name => window.claude?.use ? window.claude.use(name) : Promise.resolve(null);
+  db = await use("db");
+  if (!db){ say("O banco não está disponível. Abra esta página pelo claude.ai, com sua conta.", true); return; }
+  const slow = setTimeout(() => say("O banco está demorando a responder.", true), 10000);
+  try { await load(); say(""); }
+  catch (e){ say(explain(e,"Banco"), true); return; }
+  finally { clearTimeout(slow); }
+  render();
+  [mcp, downloads] = await Promise.all([use("mcp"), use("downloads")]);
+  // só redesenha as telas que dependem dessas permissões
+  if (/^#(importar|backup)/.test(location.hash)) render();
+}
+start();
+</script>
+</body>
+</html>
