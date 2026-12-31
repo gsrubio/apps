@@ -20,3 +20,7 @@ Biblioteca de destaques e notas de livros e artigos. Roda como artefato no claud
 ## Backup
 
 Aba Backup: baixar JSON (restaurável) ou Markdown, ou salvar o JSON no Google Drive.
+
+## Guias de estudo
+
+Ficam na coleção `guides` do banco. O texto do guia (resumo, flashcards, quiz, glossário) é sempre escrito na língua do livro; o campo `lang` (`pt` ou `en`) define os rótulos.

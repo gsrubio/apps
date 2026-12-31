@@ -305,10 +305,10 @@ function backupData(){
 }
 function markdown(){
   const quote = t => String(t).split("\n").map(l => "> " + l).join("\n");
-  const guides = [...state.guides.values()].map(g => [`# Guia: ${g.title}`, g.intro,
-    ...g.chapters.map(c => `## ${c.title}\n\n${paragraphs(c).join("\n\n")}\n\n${c.points.map(p => "- " + p).join("\n")}\n\nPara aplicar: ${c.apply}`),
+  const guides = [...state.guides.values()].map(g => [`# ${labels(g).guide}: ${g.title}`, g.intro,
+    ...g.chapters.map(c => `## ${c.title}\n\n${paragraphs(c).join("\n\n")}\n\n${c.points.map(p => "- " + p).join("\n")}\n\n${labels(g).apply}: ${c.apply}`),
     "## Flashcards", ...g.cards.map(c => `**${c.q}** ${c.a}`),
-    "## Glossário", ...g.glossary.map(t => `**${t.term}**: ${t.def}`)].join("\n\n"));
+    `## ${labels(g).gloss}`, ...g.glossary.map(t => `**${t.term}**: ${t.def}`)].join("\n\n"));
   return [...guides, ...[...state.sources.values()].sort((a,b) => a.title.localeCompare(b.title)).map(s => [
     `# ${s.title}`,
     [s.author, TYPE_NAMES[s.type] || s.type, s.tags.map(t => "#" + t.replace(/\s+/g,"-")).join(" ")].filter(Boolean).join(" · "),
@@ -375,35 +375,46 @@ function highlightCard(s, h, q, showSource){
 }
 
 /* ---------- guia de estudo ---------- */
+const LABELS = {
+  pt:{guide:"Guia de estudo", from:n => `escrito a partir dos seus ${n} destaques`, book:"Ver os destaques do livro", summary:"Resumo", apply:"Para aplicar",
+    originals:n => `Ver ${plural(n,"destaque original","destaques originais")}`, gloss:"Glossário", missed:n => `Você errou ${n}.`, all:"Você acertou todos.",
+    review:"Rever os errados", restart:"Recomeçar", left:n => `Faltam ${n}`, tap:"Toque no cartão para ver a resposta.", no:"Errei", yes:"Acertei",
+    right:"Certo. ", wrong:"Errado. ", score:(r,d) => `${r} de ${d} respondidas certas`},
+  en:{guide:"Study guide", from:n => `written from your ${n} highlights`, book:"See the book highlights", summary:"Summary", apply:"Try this",
+    originals:n => `Show ${n} original ${n === 1 ? "highlight" : "highlights"}`, gloss:"Glossary", missed:n => `You missed ${n}.`, all:"You got them all.",
+    review:"Review missed", restart:"Start over", left:n => `${n} left`, tap:"Tap the card to see the answer.", no:"Missed it", yes:"Got it",
+    right:"Correct. ", wrong:"Not quite. ", score:(r,d) => `${r} of ${d} answered correctly`}};
+const labels = g => LABELS[g.lang] || LABELS.pt;
 const paragraphs = c => [c.summary].flat();
-const originals = c => c.highlights?.length ? el("details",{class:"originals"},
-  el("summary",null, `Ver ${plural(c.highlights.length,"destaque original","destaques originais")}`),
+const originals = (c,L) => c.highlights?.length ? el("details",{class:"originals"},
+  el("summary",null, L.originals(c.highlights.length)),
   el("div",{class:"stack"}, c.highlights.map(h => el("div",null, el("blockquote",null,h.text), h.note ? el("div",{class:"note"},h.note) : null)))) : null;
 const guideCard = g => el("a",{class:"card", "data-type":"books", href:`#g-${g.bookId}`},
   el("div",{class:"title"}, `Guia: ${g.title}`),
   el("div",{class:"meta"}, `${g.author} · resumo, ${g.cards.length} flashcards e ${g.quiz.length} questões`));
 function flashcards(g){
-  const box = el("div",{class:"stack"});
+  const box = el("div",{class:"stack"}), L = labels(g);
   let queue = g.cards.map((_,i) => i), missed = [], open = false;
   const draw = () => {
     if (!queue.length){
-      box.replaceChildren(el("p",null, missed.length ? `Você errou ${missed.length}.` : "Você acertou todos."),
-        el("div",{class:"row"}, missed.length ? el("button",{class:"primary", onclick:() => { queue = missed; missed = []; draw(); }},"Rever os errados") : null,
-          el("button",{onclick:() => { queue = g.cards.map((_,i) => i); missed = []; draw(); }},"Recomeçar")));
+      box.replaceChildren(el("p",null, missed.length ? L.missed(missed.length) : L.all),
+        el("div",{class:"row"}, missed.length ? el("button",{class:"primary", onclick:() => { queue = missed; missed = []; draw(); }},L.review) : null,
+          el("button",{onclick:() => { queue = g.cards.map((_,i) => i); missed = []; draw(); }},L.restart)));
       return;
     }
     const c = g.cards[queue[0]];
     const next = wrong => { if (wrong) missed.push(queue[0]); queue = queue.slice(1); open = false; draw(); };
     box.replaceChildren(
-      el("div",{class:"meta"}, `Faltam ${queue.length}`),
+      el("div",{class:"meta"}, L.left(queue.length)),
       el("button",{class:"flip", onclick:() => { open = !open; draw(); }}, open ? c.a : c.q),
-      open ? el("div",{class:"row"}, el("button",{onclick:() => next(true)},"Errei"), el("button",{class:"primary", onclick:() => next(false)},"Acertei"))
-           : el("div",{class:"meta"},"Toque no cartão para ver a resposta."));
+      open ? el("div",{class:"row"}, el("button",{onclick:() => next(true)},L.no), el("button",{class:"primary", onclick:() => next(false)},L.yes))
+           : el("div",{class:"meta"},L.tap));
   };
   draw(); return box;
 }
 function quiz(g){
   const score = el("p",{class:"meta", role:"status"});
+  const L = labels(g);
   let right = 0, done = 0;
   return el("div",{class:"stack"}, g.quiz.map((item,n) => {
     const why = el("div",{class:"meta"});
@@ -411,27 +422,28 @@ function quiz(g){
       buttons.forEach(b => b.disabled = true);
       buttons[item.answer].classList.add("right");
       if (i !== item.answer) buttons[i].classList.add("wrong"); else right++;
-      why.textContent = (i === item.answer ? "Certo. " : "Errado. ") + item.why;
-      score.textContent = `${right} de ${++done} respondidas certas`;
+      why.textContent = (i === item.answer ? L.right : L.wrong) + item.why;
+      score.textContent = L.score(right, ++done);
     }}, o));
     return el("div",{class:"card stack"}, el("strong",null,`${n+1}. ${item.q}`), buttons, why);
   }), score);
 }
 function guideView(g){
-  return [el("div",{class:"stack"},
+  const L = labels(g);
+  return [el("div",{class:"stack", lang:g.lang === "en" ? "en" : "pt-BR"},
     el("p",null, el("a",{href:"#biblioteca"},"← Voltar")),
-    el("h2",null,`Guia de estudo: ${g.title}`),
-    el("div",{class:"meta"}, `${g.author} · escrito a partir dos seus ${g.highlights} destaques`),
+    el("h2",null,`${L.guide}: ${g.title}`),
+    el("div",{class:"meta"}, `${g.author} · ${L.from(g.highlights)}`),
     el("p",null, g.intro),
-    state.sources.has(g.bookId) ? el("a",{href:`#f-${g.bookId}`},"Ver os destaques do livro") : null,
-    el("h2",null,"Resumo"),
+    state.sources.has(g.bookId) ? el("a",{href:`#f-${g.bookId}`},L.book) : null,
+    el("h2",null,L.summary),
     g.chapters.map((c,i) => el("details",{class:"card", open:i === 0},
       el("summary",{class:"title"}, c.title), paragraphs(c).map(t => el("p",null,t)),
       el("ul",null, c.points.map(p => el("li",null,p))),
-      el("p",{class:"note"}, `Para aplicar: ${c.apply}`), originals(c))),
+      el("p",{class:"note"}, `${L.apply}: ${c.apply}`), originals(c,L))),
     el("h2",null,"Flashcards"), flashcards(g),
     el("h2",null,"Quiz"), quiz(g),
-    el("h2",null,"Glossário"),
+    el("h2",null,L.gloss),
     el("dl",{class:"card"}, g.glossary.map(t => [el("dt",null, el("strong",null,t.term)), el("dd",null,t.def)])))];
 }
 
