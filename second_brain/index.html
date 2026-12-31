@@ -60,6 +60,9 @@
   .option.right{border-color:var(--accent);border-width:2px;opacity:1}
   .option.wrong{border-color:var(--danger);border-width:2px;opacity:1}
   summary{cursor:pointer}
+  .originals{margin-top:8px}
+  .originals > summary{color:var(--accent);padding:6px 0}
+  .originals blockquote{border-left:3px solid var(--mark);padding-left:10px;font-size:.95rem}
   dd{margin:0 0 8px}
   .pick{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
 </style>
@@ -102,7 +105,7 @@ function el(tag, attrs, ...kids){
     else if (k in n && typeof v !== "string") n[k] = v;
     else n.setAttribute(k, v === true ? "" : v);
   }
-  n.append(...kids.flat().filter(k => k != null && k !== false));
+  n.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
   return n;
 }
 const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
@@ -303,7 +306,7 @@ function backupData(){
 function markdown(){
   const quote = t => String(t).split("\n").map(l => "> " + l).join("\n");
   const guides = [...state.guides.values()].map(g => [`# Guia: ${g.title}`, g.intro,
-    ...g.chapters.map(c => `## ${c.title}\n\n${c.summary}\n\n${c.points.map(p => "- " + p).join("\n")}\n\nPara aplicar: ${c.apply}`),
+    ...g.chapters.map(c => `## ${c.title}\n\n${paragraphs(c).join("\n\n")}\n\n${c.points.map(p => "- " + p).join("\n")}\n\nPara aplicar: ${c.apply}`),
     "## Flashcards", ...g.cards.map(c => `**${c.q}** ${c.a}`),
     "## Glossário", ...g.glossary.map(t => `**${t.term}**: ${t.def}`)].join("\n\n"));
   return [...guides, ...[...state.sources.values()].sort((a,b) => a.title.localeCompare(b.title)).map(s => [
@@ -372,6 +375,10 @@ function highlightCard(s, h, q, showSource){
 }
 
 /* ---------- guia de estudo ---------- */
+const paragraphs = c => [c.summary].flat();
+const originals = c => c.highlights?.length ? el("details",{class:"originals"},
+  el("summary",null, `Ver ${plural(c.highlights.length,"destaque original","destaques originais")}`),
+  el("div",{class:"stack"}, c.highlights.map(h => el("div",null, el("blockquote",null,h.text), h.note ? el("div",{class:"note"},h.note) : null)))) : null;
 const guideCard = g => el("a",{class:"card", "data-type":"books", href:`#g-${g.bookId}`},
   el("div",{class:"title"}, `Guia: ${g.title}`),
   el("div",{class:"meta"}, `${g.author} · resumo, ${g.cards.length} flashcards e ${g.quiz.length} questões`));
@@ -419,9 +426,9 @@ function guideView(g){
     state.sources.has(g.bookId) ? el("a",{href:`#f-${g.bookId}`},"Ver os destaques do livro") : null,
     el("h2",null,"Resumo"),
     g.chapters.map((c,i) => el("details",{class:"card", open:i === 0},
-      el("summary",{class:"title"}, c.title), el("p",null,c.summary),
+      el("summary",{class:"title"}, c.title), paragraphs(c).map(t => el("p",null,t)),
       el("ul",null, c.points.map(p => el("li",null,p))),
-      el("p",{class:"note"}, `Para aplicar: ${c.apply}`))),
+      el("p",{class:"note"}, `Para aplicar: ${c.apply}`), originals(c))),
     el("h2",null,"Flashcards"), flashcards(g),
     el("h2",null,"Quiz"), quiz(g),
     el("h2",null,"Glossário"),
