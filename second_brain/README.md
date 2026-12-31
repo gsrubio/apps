@@ -1,6 +1,6 @@
 # Segundo cérebro
 
-Biblioteca de destaques e notas de livros e artigos. Roda como artefato no claude.ai.
+Biblioteca de destaques e notas de livros, guias de estudo e sínteses por autor. Roda como artefato no claude.ai.
 
 - `index.html`: a página inteira (sem build). Depois de alterar, republique o artefato.
 - Dados: ficam no banco do artefato, nunca neste repositório (ele é público).
@@ -10,7 +10,7 @@ Biblioteca de destaques e notas de livros e artigos. Roda como artefato no claud
 {
   "db": {"rules": [{"path": "", "read": "owner", "write": "owner"}]},
   "mcp": {"servers": [
-    {"server": "Readwise", "tools": ["readwise_list_highlights", "reader_list_documents"]},
+    {"server": "Readwise", "tools": ["readwise_list_highlights"]},
     {"server": "Google Drive", "tools": ["create_file"]}
   ]},
   "downloads": true
@@ -24,3 +24,7 @@ Aba Backup: baixar JSON (restaurável) ou Markdown, ou salvar o JSON no Google D
 ## Guias de estudo
 
 Ficam na coleção `guides` do banco. O texto do guia (resumo, flashcards, quiz, glossário) é sempre escrito na língua do livro; o campo `lang` (`pt` ou `en`) define os rótulos.
+
+## Sínteses por autor
+
+Ficam na coleção `authors` do banco (`authors/{slug}`), escritas na língua dos artigos. Substituem a importação artigo por artigo: `themes[]` separa `summary` (dos destaques) de `context` (dos artigos completos), cada destaque aponta para o artigo (`a` → `articles[].k`), e `through` é a data usada para avisar sobre destaques mais novos. São escritas fora da página; não há botão para gerar.

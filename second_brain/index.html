@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Segundo cérebro</title>
-<meta name="claude:search" content="Biblioteca pessoal de destaques e notas de livros e artigos, importados do Readwise. Permite buscar, filtrar por tipo, autor e tag, e fazer backup. Layout de fichário de leitura, também chamado de second brain ou commonplace book.">
+<meta name="claude:search" content="Biblioteca pessoal de destaques e notas de livros e artigos do Readwise, com guias de estudo e sínteses por autor. Permite buscar, filtrar por tipo, autor e tag, e fazer backup. Layout de fichário de leitura, também chamado de second brain ou commonplace book.">
 <style>
   /* Layout: fichário de leitura. Uma coluna, lombada colorida por tipo de fonte. */
   :root{
@@ -64,6 +64,8 @@
   .originals > summary{color:var(--accent);padding:6px 0}
   .originals blockquote{border-left:3px solid var(--mark);padding-left:10px;font-size:.95rem}
   dd{margin:0 0 8px}
+  h3{font:600 .95rem var(--body);color:var(--soft);margin:14px 0 0}
+  .context{border:1px dashed var(--line);border-radius:8px;padding:0 12px;margin-top:12px;background:var(--bg)}
   .pick{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
 </style>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Source+Sans+3:wght@400;600&display=swap">
@@ -91,7 +93,7 @@ const TYPE_NAMES = {books:"Livro", articles:"Artigo", tweets:"Tweet", podcasts:"
 const DICT_NOTE = /^\s*[^\n()]{1,40}\((?:noun|proper noun|verb|phrasal verb|adjective|adverb|preposition|pronoun|conjunction|interjection|determiner|article|abbreviation|idiom)\b[^)\n]*\)/i;
 const cleanNote = n => DICT_NOTE.test(n || "") ? "" : n || "";
 
-const state = {sources:new Map(), guides:new Map(), study:null, loaded:false, lastBackup:null, q:"", type:"", tag:"", author:"",
+const state = {sources:new Map(), guides:new Map(), authors:new Map(), fresh:{}, study:null, loaded:false, lastBackup:null, q:"", type:"", tag:"", author:"",
   scan:null, scanning:false, stop:false, picked:new Set(), pickFilter:""};
 let db = null, mcp = null, downloads = null;
 
@@ -157,6 +159,10 @@ async function load(){
   }
   const guides = await db.collection("guides").limit(1000).get();
   state.guides = new Map(guides.docs.map(d => [d.id, d.data()]));
+  const authors = await db.collection("authors").limit(1000).get();
+  state.authors = new Map(authors.docs.map(d => [d.id, d.data()]));
+  const f = await db.doc("meta/fresh").get();
+  state.fresh = f.exists ? f.data().items : {};
   const b = await db.doc("meta/backup").get();
   state.lastBackup = b.exists ? b.data().at : null;
   state.loaded = true;
@@ -208,47 +214,16 @@ async function call(tool, input){
     }
   }
 }
-function urlKey(u){
-  try {
-    const x = new URL(u);
-    [...x.searchParams.keys()].filter(k => k.startsWith("utm_")).forEach(k => x.searchParams.delete(k));
-    return x.host.toLowerCase() + x.pathname.replace(/\/$/,"") + x.search;
-  } catch { return String(u || ""); }
-}
-async function loadArchive(){
-  const head = await db.doc("meta/archive").get(), urls = new Set();
-  if (!head.exists) return {urls, at:null, parts:0};
-  for (let p = 0; p < head.data().parts; p++){
-    const d = await db.doc(`meta/archive_${p}`).get();
-    if (d.exists) d.data().urls.forEach(u => urls.add(u));
-  }
-  return {urls, at:head.data().at, parts:head.data().parts};
-}
-// URLs dos artigos arquivados no Reader; a lista fica salva para as próximas leituras
-async function archivedArticles(){
-  const cache = await loadArchive(), started = new Date().toISOString();
-  let cursor = null, seen = 0;
-  do {
-    const input = {location:"archive", category:"article", limit:100, response_fields:["source_url"]};
-    if (cache.at) input.updated_after = new Date(Date.parse(cache.at) - 864e5).toISOString();
-    if (cursor) input.page_cursor = cursor;
-    const data = await call("reader_list_documents", input);
-    if (!data || !Array.isArray(data.results)) throw new Error("O Reader respondeu em um formato inesperado.");
-    for (const d of data.results) if (d.source_url) cache.urls.add(urlKey(d.source_url));
-    seen += data.results.length;
-    cursor = data.nextPageCursor;
-    say(`Lendo o arquivo do Reader: ${seen.toLocaleString("pt-BR")} de ${Number(data.count || seen).toLocaleString("pt-BR")} artigos…`);
-    if (state.stop && cursor) return null;
-    if (cursor) await sleep(3100); // limite de 20 chamadas por minuto
-  } while (cursor);
-  const all = [...cache.urls], parts = Math.ceil(all.length / 1000);
-  for (let p = 0; p < parts; p++) await db.doc(`meta/archive_${p}`).set({urls:all.slice(p * 1000, (p + 1) * 1000)});
-  await db.doc("meta/archive").set({at:started, parts});
-  return cache.urls;
+// artigos com destaques mais novos que cada síntese de autor
+async function markFresh(map){
+  const items = {};
+  for (const [id,a] of state.authors)
+    items[id] = [...map.values()].filter(s => s.type === "articles" && norm(s.author).includes(norm(a.author)) &&
+      s.highlights.some(h => h.date.slice(0,10) > a.through)).map(s => s.title).slice(0,50);
+  state.fresh = items;
+  await db.doc("meta/fresh").set({at:new Date().toISOString(), items});
 }
 async function scanReadwise(){
-  const archived = await archivedArticles();
-  if (!archived) return null;
   const map = new Map(); let page = 1, size = 1000, seen = 0;
   while (true){
     let data;
@@ -264,10 +239,10 @@ async function scanReadwise(){
     say(`Lendo destaques: ${seen.toLocaleString("pt-BR")} de ${Number(data.count || seen).toLocaleString("pt-BR")}…`);
     const complete = !data.next || !data.results.length;
     if (complete || state.stop){
+      if (complete && state.authors.size) await markFresh(map);
       for (const [id,s] of map){
         s.highlights.sort(byPosition);
-        const wanted = s.type === "books" || (s.type === "articles" && s.origin === "reader" && archived.has(urlKey(s.url)));
-        if (!wanted) map.delete(id);
+        if (s.type !== "books") map.delete(id);
       }
       return {sources:map, complete};
     }
@@ -278,11 +253,8 @@ async function startScan(){
   state.scanning = true; state.stop = false; render();
   try {
     const scan = await scanReadwise();
-    if (!scan) say("Leitura interrompida.");
-    else {
-      state.scan = scan;
-      say(scan.complete ? "Leitura concluída." : "Leitura interrompida. Aparecem só as fontes mais recentes, e as já salvas não serão atualizadas.");
-    }
+    state.scan = scan;
+    say(scan.complete ? "Leitura concluída." : "Leitura interrompida. Aparecem só os livros mais recentes, e os já salvos não serão atualizados.");
   } catch (e){ say(explain(e,"Readwise"), true); }
   state.scanning = false; render();
 }
@@ -301,7 +273,7 @@ async function saveMany(list, label){
 /* ---------- backup ---------- */
 function backupData(){
   return {app:"segundo-cerebro", version:1, exportedAt:new Date().toISOString(),
-    sources:[...state.sources.values()].map(({parts, ...s}) => s), guides:[...state.guides.values()]};
+    sources:[...state.sources.values()].map(({parts, ...s}) => s), guides:[...state.guides.values()], authors:[...state.authors.values()]};
 }
 function markdown(){
   const quote = t => String(t).split("\n").map(l => "> " + l).join("\n");
@@ -309,7 +281,8 @@ function markdown(){
     ...g.chapters.map(c => `## ${c.title}\n\n${paragraphs(c).join("\n\n")}\n\n${c.points.map(p => "- " + p).join("\n")}\n\n${labels(g).apply}: ${c.apply}`),
     "## Flashcards", ...g.cards.map(c => `**${c.q}** ${c.a}`),
     `## ${labels(g).gloss}`, ...g.glossary.map(t => `**${t.term}**: ${t.def}`)].join("\n\n"));
-  return [...guides, ...[...state.sources.values()].sort((a,b) => a.title.localeCompare(b.title)).map(s => [
+  const authors = [...state.authors.values()].map(authorMarkdown);
+  return [...authors, ...guides, ...[...state.sources.values()].sort((a,b) => a.title.localeCompare(b.title)).map(s => [
     `# ${s.title}`,
     [s.author, TYPE_NAMES[s.type] || s.type, s.tags.map(t => "#" + t.replace(/\s+/g,"-")).join(" ")].filter(Boolean).join(" · "),
     httpsUrl(s.url) || "",
@@ -348,9 +321,11 @@ async function importFile(file){
     const d = JSON.parse(await file.text());
     const ok = d && d.app === "segundo-cerebro" && Array.isArray(d.sources) && d.sources.every(s =>
       /^[\w-]+$/.test(s.id) && typeof s.title === "string" && Array.isArray(s.tags) && Array.isArray(s.highlights));
-    const guides = d && d.guides || [];
-    if (!ok || !guides.every(g => /^[\w-]+$/.test(g.bookId) && [g.chapters,g.cards,g.quiz,g.glossary].every(Array.isArray)))
+    const guides = d && d.guides || [], authors = d && d.authors || [];
+    if (!ok || !guides.every(g => /^[\w-]+$/.test(g.bookId) && [g.chapters,g.cards,g.quiz,g.glossary].every(Array.isArray)) ||
+        !authors.every(a => /^[\w-]+$/.test(a.id) && typeof a.author === "string" && [a.intro,a.evolution,a.themes,a.articles].every(Array.isArray)))
       throw new Error("Esse arquivo não é um backup deste app.");
+    for (const a of authors){ await db.doc(`authors/${a.id}`).set(a); state.authors.set(a.id, a); }
     for (const g of guides){ await db.doc(`guides/${g.bookId}`).set(g); state.guides.set(g.bookId, g); }
     if (await saveMany(d.sources, "Restaurando")) render();
   } catch (e){ say(e.message, true); }
@@ -379,11 +354,18 @@ const LABELS = {
   pt:{guide:"Guia de estudo", from:n => `escrito a partir dos seus ${n} destaques`, book:"Ver os destaques do livro", summary:"Resumo", apply:"Para aplicar",
     originals:n => `Ver ${plural(n,"destaque original","destaques originais")}`, gloss:"Glossário", missed:n => `Você errou ${n}.`, all:"Você acertou todos.",
     review:"Rever os errados", restart:"Recomeçar", left:n => `Faltam ${n}`, tap:"Toque no cartão para ver a resposta.", no:"Errei", yes:"Acertei",
-    right:"Certo. ", wrong:"Errado. ", score:(r,d) => `${r} de ${d} respondidas certas`},
+    right:"Certo. ", wrong:"Errado. ", score:(r,d) => `${r} de ${d} respondidas certas`,
+    synth:"Síntese do autor", basis:(a,h) => `a partir de ${a} artigos e ${h} destaques seus`, mine:"Dos seus destaques",
+    context:"Acrescentado a partir dos artigos completos (não destacado por você)", inTheme:"Artigos deste tema", evolution:"Como as ideias mudaram",
+    all_articles:"Artigos usados", original:"Original", hl:n => plural(n,"destaque","destaques"), fresh:n => `${plural(n,"artigo tem","artigos têm")} destaques mais novos que esta síntese:`},
   en:{guide:"Study guide", from:n => `written from your ${n} highlights`, book:"See the book highlights", summary:"Summary", apply:"Try this",
     originals:n => `Show ${n} original ${n === 1 ? "highlight" : "highlights"}`, gloss:"Glossary", missed:n => `You missed ${n}.`, all:"You got them all.",
     review:"Review missed", restart:"Start over", left:n => `${n} left`, tap:"Tap the card to see the answer.", no:"Missed it", yes:"Got it",
-    right:"Correct. ", wrong:"Not quite. ", score:(r,d) => `${r} of ${d} answered correctly`}};
+    right:"Correct. ", wrong:"Not quite. ", score:(r,d) => `${r} of ${d} answered correctly`,
+    synth:"Author synthesis", basis:(a,h) => `from ${a} articles and ${h} of your highlights`, mine:"From your highlights",
+    context:"Added from the full articles (not highlighted by you)", inTheme:"Articles in this theme", evolution:"How the views changed",
+    all_articles:"Articles used", original:"Original", hl:n => `${n} ${n === 1 ? "highlight" : "highlights"}`,
+    fresh:n => `${n} ${n === 1 ? "article has" : "articles have"} highlights newer than this synthesis:`}};
 const labels = g => LABELS[g.lang] || LABELS.pt;
 const paragraphs = c => [c.summary].flat();
 const originals = (c,L) => c.highlights?.length ? el("details",{class:"originals"},
@@ -447,23 +429,89 @@ function guideView(g){
     el("dl",{class:"card"}, g.glossary.map(t => [el("dt",null, el("strong",null,t.term)), el("dd",null,t.def)])))];
 }
 
+/* ---------- síntese de autor ---------- */
+const article = (a,k) => a.articles.find(x => x.k === k);
+const ext = (href, text) => httpsUrl(href) ? el("a",{href, target:"_blank", rel:"noopener"}, text) : null;
+const articleLinks = (x,L) => [ext(x.url, x.title) || x.title, " · ", ext(x.reader, "Reader")];
+const highlightTotal = a => a.themes.reduce((n,t) => n + t.highlights.length, 0);
+const authorCard = a => el("a",{class:"card", "data-type":"articles", href:`#a-${a.id}`},
+  el("div",{class:"title"}, `${labels(a).synth}: ${a.author}`),
+  el("div",{class:"meta"}, labels(a).basis(a.articles.length, highlightTotal(a))),
+  state.fresh[a.id]?.length ? el("div",{class:"meta"}, labels(a).fresh(state.fresh[a.id].length).replace(/:$/,"")) : null);
+function authorQuote(a, h, q){
+  const x = article(a,h.a);
+  return el("div",null, el("blockquote",null, marked(h.text,q)), h.note ? el("div",{class:"note"}, marked(h.note,q)) : null,
+    x ? el("div",{class:"meta"}, articleLinks(x, labels(a))) : null);
+}
+function authorView(a){
+  const L = labels(a), fresh = state.fresh[a.id] || [];
+  return [el("div",{class:"stack", lang:a.lang === "en" ? "en" : "pt-BR"},
+    el("p",null, el("a",{href:"#biblioteca"},"← Voltar")),
+    el("h2",null,`${L.synth}: ${a.author}`),
+    el("div",{class:"meta"}, L.basis(a.articles.length, highlightTotal(a))),
+    fresh.length ? el("div",{class:"notice"}, L.fresh(fresh.length), el("ul",null, fresh.map(t => el("li",null,t)))) : null,
+    a.intro.map(t => el("p",null,t)),
+    a.themes.map((t,i) => el("details",{class:"card", "data-type":"articles", open:i === 0},
+      el("summary",{class:"title"}, t.title),
+      t.summary.length ? [el("h3",null,L.mine), t.summary.map(p => el("p",null,p))] : null,
+      el("div",{class:"context"}, el("h3",null,L.context), t.context.map(p => el("p",null,p))),
+      el("ul",null, t.points.map(p => el("li",null,p))),
+      el("p",{class:"note"}, `${L.apply}: ${t.apply}`),
+      t.highlights.length ? el("details",{class:"originals"}, el("summary",null, L.originals(t.highlights.length)),
+        el("div",{class:"stack"}, t.highlights.map(h => authorQuote(a,h,"")))) : null,
+      el("details",{class:"originals"}, el("summary",null, `${L.inTheme} (${t.articles.length})`),
+        el("ul",null, t.articles.map(k => el("li",null, articleLinks(article(a,k),L))))))),
+    el("h2",null,L.evolution), a.evolution.map(t => el("p",null,t)),
+    el("h2",null,`${L.all_articles} (${a.articles.length})`),
+    a.scope ? el("p",{class:"meta"}, a.scope) : null,
+    el("ul",{class:"card"}, a.articles.map(x => el("li",null, articleLinks(x,L),
+      el("div",{class:"meta"}, [x.date.slice(0,10), L.hl(x.highlights), x.partial].filter(Boolean).join(" · "))))))];
+}
+function authorMarkdown(a){
+  const L = labels(a), link = x => `[${x.title}](${x.url}) ([Reader](${x.reader}))`;
+  return [`# ${L.synth}: ${a.author}`, ...a.intro, ...a.themes.map(t => [`## ${t.title}`,
+    t.summary.length ? `### ${L.mine}\n\n${t.summary.join("\n\n")}` : "", `### ${L.context}\n\n${t.context.join("\n\n")}`,
+    t.points.map(p => "- " + p).join("\n"), `${L.apply}: ${t.apply}`,
+    ...t.highlights.map(h => `> ${h.text.replace(/\n/g,"\n> ")}\n\n— ${link(article(a,h.a))}`)].filter(Boolean).join("\n\n")),
+    `## ${L.evolution}`, ...a.evolution, `## ${L.all_articles}`, a.scope, a.articles.map(x => "- " + link(x)).join("\n")].filter(Boolean).join("\n\n");
+}
+// trechos das sínteses que batem com a busca e os filtros
+function authorHits(q){
+  if (state.tag || (state.type && state.type !== "articles")) return {themes:[], quotes:[]};
+  const themes = [], quotes = [];
+  for (const a of state.authors.values()){
+    if (state.author && a.author !== state.author) continue;
+    for (const t of a.themes){
+      if (norm([a.author, t.title, ...t.summary, ...t.context, ...t.points, t.apply].join("\n")).includes(q))
+        themes.push(el("a",{class:"card", "data-type":"articles", href:`#a-${a.id}`},
+          el("div",{class:"title"}, marked(t.title,q)), el("div",{class:"meta"}, `${labels(a).synth}: ${a.author}`)));
+      for (const h of t.highlights)
+        if (norm(`${h.text}\n${h.note}\n${article(a,h.a)?.title}`).includes(q))
+          quotes.push(el("div",{class:"card", "data-type":"articles"}, authorQuote(a,h,q),
+            el("div",{class:"meta"}, el("a",{href:`#a-${a.id}`}, t.title))));
+    }
+  }
+  return {themes, quotes};
+}
+
 function libraryResults(){
   const q = norm(state.q.trim());
   const all = [...state.sources.values()].filter(s =>
     (!state.type || s.type === state.type) && (!state.author || s.author === state.author) &&
     (!state.tag || s.tags.includes(state.tag) || s.highlights.some(h => h.tags.includes(state.tag))))
     .sort((a,b) => a.title.localeCompare(b.title));
-  if (!all.length) return [el("p",null,"Nada com esses filtros.")];
-  if (!q) return all.map(s => sourceCard(s));
+  if (!q) return all.length ? all.map(s => sourceCard(s)) : state.sources.size ? [el("p",null,"Nada com esses filtros.")] : [];
+  const synth = authorHits(q);
   const titles = all.filter(s => norm(s.title + " " + s.author).includes(q));
   const hits = [];
   for (const s of all) for (const h of s.highlights)
     if (norm(`${h.text}\n${h.note}\n${h.tags.join(" ")}`).includes(q)) hits.push([s,h]);
-  if (!titles.length && !hits.length) return [el("p",null,`Nada encontrado para “${state.q}”.`)];
-  return [...titles.map(s => sourceCard(s,q)),
-    hits.length ? el("h2",null, plural(hits.length,"destaque encontrado","destaques encontrados")) : null,
-    ...hits.slice(0,100).map(([s,h]) => highlightCard(s,h,q,true)),
-    hits.length > 100 ? el("p",{class:"meta"},"Mostrando os primeiros 100. Refine a busca para ver o resto.") : null];
+  const found = hits.length + synth.quotes.length;
+  if (!titles.length && !found && !synth.themes.length) return [el("p",null,`Nada encontrado para “${state.q}”.`)];
+  return [...titles.map(s => sourceCard(s,q)), ...synth.themes,
+    found ? el("h2",null, plural(found,"destaque encontrado","destaques encontrados")) : null,
+    ...[...synth.quotes, ...hits.map(([s,h]) => highlightCard(s,h,q,true))].slice(0,100),
+    found > 100 ? el("p",{class:"meta"},"Mostrando os primeiros 100. Refine a busca para ver o resto.") : null];
 }
 function select(id, label, key, options){
   return el("select",{id, "aria-label":label, onchange:e => { state[key] = e.target.value; $("results").replaceChildren(...libraryResults().filter(Boolean)); }},
@@ -472,8 +520,9 @@ function select(id, label, key, options){
 }
 function libraryView(){
   const all = [...state.sources.values()];
-  const guides = [...state.guides.values()].map(guideCard);
-  if (!all.length) return [el("div",{class:"stack"}, guides), el("p",null,"Sua biblioteca está vazia. Comece trazendo alguns livros e artigos do Readwise."),
+  const authors = [...state.authors.values()];
+  const guides = [...authors.map(authorCard), ...[...state.guides.values()].map(guideCard)];
+  if (!all.length && !authors.length) return [el("div",{class:"stack"}, guides), el("p",null,"Sua biblioteca está vazia. Comece trazendo alguns livros do Readwise."),
     el("div",{class:"row"}, el("button",{class:"primary", onclick:() => location.hash = "importar"},"Importar do Readwise"))];
   const uniq = a => [...new Set(a)].filter(Boolean).sort((x,y) => x.localeCompare(y)).map(v => [v,v]);
   const old = !state.lastBackup || Date.now() - Date.parse(state.lastBackup) > BACKUP_DAYS * 864e5;
@@ -483,8 +532,8 @@ function libraryView(){
     el("input",{type:"search", id:"q", placeholder:"Buscar em destaques, notas, títulos e autores", "aria-label":"Buscar", value:state.q,
       oninput:e => { state.q = e.target.value; $("results").replaceChildren(...libraryResults().filter(Boolean)); }}),
     el("div",{class:"row filters"},
-      select("f-type","Todos os tipos","type", uniq(all.map(s => s.type)).map(([v]) => [v, TYPE_NAMES[v] || v])),
-      select("f-author","Todos os autores","author", uniq(all.map(s => s.author))),
+      select("f-type","Todos os tipos","type", uniq([...all.map(s => s.type), ...authors.map(() => "articles")]).map(([v]) => [v, TYPE_NAMES[v] || v])),
+      select("f-author","Todos os autores","author", uniq([...all.map(s => s.author), ...authors.map(a => a.author)])),
       select("f-tag","Todas as tags","tag", uniq(all.flatMap(s => [...s.tags, ...s.highlights.flatMap(h => h.tags)])))),
     guides.length ? el("div",{class:"stack filters"}, guides) : null,
     el("div",{class:"stack", id:"results"}, libraryResults())];
@@ -514,8 +563,7 @@ function pickList(){
   if (!list.length) return [el("p",null,"Nenhuma fonte nova aqui.")];
   const group = (title, items) => items.length ? [el("h2",null,`${title} (${items.length})`), ...items.slice(0,150).map(pickRow),
     items.length > 150 ? el("p",{class:"meta"},`Mostrando 150 de ${items.length}. Use o filtro para achar os outros.`) : null] : [];
-  return [...group("Livros: marque os que você já leu", list.filter(s => s.type === "books")),
-    ...group("Artigos arquivados no Reader", list.filter(s => s.type === "articles"))];
+  return group("Livros: marque os que você já leu", list);
 }
 function pickRow(s){
   return el("label",{class:"card pick", "data-type":typeKey(s.type)},
@@ -532,16 +580,16 @@ function updatePickButton(){
 function importView(){
   if (!mcp) return [el("p",null,"A conexão com o Readwise não está disponível aqui. Abra esta página pelo claude.ai, com o conector Readwise ativo.")];
   if (state.scanning) return [el("div",{class:"row"}, el("button",{onclick:e => { state.stop = true; e.target.disabled = true; }},"Parar e usar o que já veio"))];
-  const out = [el("p",null,"A página lê seu arquivo do Reader e seus destaques. Aparecem os artigos arquivados e os livros, e você escolhe o que guardar. O Readwise não informa quais livros foram terminados, então marque os que já leu. A primeira leitura leva uns 3 minutos."),
+  const out = [el("p",null,"A página lê seus destaques do Readwise. Aparecem os livros, e você escolhe o que guardar. O Readwise não informa quais livros foram terminados, então marque os que já leu. A leitura também avisa quando há destaques novos de um autor que tem síntese."),
     el("div",{class:"row"}, el("button",{class:state.scan ? "" : "primary", onclick:startScan}, state.scan ? "Ler de novo" : "Ler o Readwise"))];
   if (!state.scan) return out;
   const stale = state.scan.complete ? [...state.sources.keys()].filter(id => state.scan.sources.has(id)) : [];
   if (stale.length) out.push(el("p",null, el("button",{onclick:async () => {
       if (await saveMany(stale.map(id => state.scan.sources.get(id)), "Atualizando")) render();
-    }}, `Atualizar ${plural(stale.length,"fonte já salva","fontes já salvas")}`)));
+    }}, `Atualizar ${plural(stale.length,"livro já salvo","livros já salvos")}`)));
   out.push(el("h2",null,"Escolha o que guardar"),
     el("div",{class:"row filters"},
-      el("input",{type:"search", id:"pf", placeholder:"Filtrar por título, autor ou tipo (livro, artigo)", "aria-label":"Filtrar fontes", value:state.pickFilter,
+      el("input",{type:"search", id:"pf", placeholder:"Filtrar por título ou autor", "aria-label":"Filtrar livros", value:state.pickFilter,
         oninput:e => { state.pickFilter = e.target.value; $("picks").replaceChildren(...pickList().filter(Boolean)); }}),
       el("button",{class:"primary", id:"save-picked", onclick:async e => {
         e.target.disabled = true;
@@ -557,9 +605,9 @@ function backupView(){
   return [el("div",{class:"stack"},
     el("p",null, state.lastBackup ? `Último backup: ${new Date(state.lastBackup).toLocaleString("pt-BR")}.` : "Nenhum backup feito ainda."),
     el("div",{class:"row"},
-      downloads ? el("button",{class:"primary", disabled:!n && !state.guides.size, onclick:() => exportFile("json")},"Baixar JSON") : null,
-      downloads ? el("button",{disabled:!n && !state.guides.size, onclick:() => exportFile("md")},"Baixar Markdown") : null,
-      mcp ? el("button",{disabled:!n && !state.guides.size, onclick:e => exportDrive(e.target)},"Salvar no Google Drive") : null),
+      downloads ? el("button",{class:"primary", disabled:!n && !state.guides.size && !state.authors.size, onclick:() => exportFile("json")},"Baixar JSON") : null,
+      downloads ? el("button",{disabled:!n && !state.guides.size && !state.authors.size, onclick:() => exportFile("md")},"Baixar Markdown") : null,
+      mcp ? el("button",{disabled:!n && !state.guides.size && !state.authors.size, onclick:e => exportDrive(e.target)},"Salvar no Google Drive") : null),
     el("h2",null,"Restaurar"),
     el("p",null,"Escolha um arquivo JSON de backup. Fontes com o mesmo identificador são substituídas."),
     el("input",{type:"file", id:"restore", accept:".json,application/json", "aria-label":"Arquivo de backup",
@@ -570,11 +618,12 @@ function render(){
   const h = location.hash.slice(1) || "biblioteca";
   const source = h.startsWith("f-") ? state.sources.get(h.slice(2)) : null;
   const guide = h.startsWith("g-") ? state.guides.get(h.slice(2)) : null;
-  const page = guide ? "guia" : source ? "fonte" : ["importar","backup"].includes(h) ? h : "biblioteca";
+  const author = h.startsWith("a-") ? state.authors.get(h.slice(2)) : null;
+  const page = author ? "autor" : guide ? "guia" : source ? "fonte" : ["importar","backup"].includes(h) ? h : "biblioteca";
   document.querySelectorAll("[data-nav]").forEach(a => a.toggleAttribute("aria-current", false));
   const cur = document.querySelector(`[data-nav="${page}"]`); if (cur) cur.setAttribute("aria-current","page");
   if (!state.loaded) return;
-  const view = page === "guia" ? guideView(guide) : page === "fonte" ? sourceView(source) : page === "importar" ? importView()
+  const view = page === "autor" ? authorView(author) : page === "guia" ? guideView(guide) : page === "fonte" ? sourceView(source) : page === "importar" ? importView()
     : page === "backup" ? backupView() : libraryView();
   $("view").replaceChildren(...view.filter(Boolean));
   updatePickButton();
