@@ -10,7 +10,7 @@ Biblioteca de destaques e notas de livros, guias de estudo e sínteses por autor
 {
   "db": {"rules": [{"path": "", "read": "owner", "write": "owner"}]},
   "mcp": {"servers": [
-    {"server": "Readwise", "tools": ["readwise_list_highlights"]},
+    {"server": "Readwise", "tools": ["readwise_list_highlights", "reader_list_documents", "reader_search_documents"]},
     {"server": "Google Drive", "tools": ["create_file", "search_files"]}
   ]},
   "downloads": true
@@ -34,3 +34,7 @@ Figuras: um tema pode ter `images[]` (`id` do asset do artefato, `src` original,
 ## Temas
 
 Coleção `topics`: `{id, name, order, authors:[{id, role:"main"|"secondary", sections?}], guides:[bookId]}`. A Biblioteca abre agrupada por tema. Um autor secundário com `sections` (posição das seções na síntese, a partir de 1) abre só essas seções (`#s-<tema>--<autor>`). Os temas são editados por fora da página.
+
+## Sugestões (teste)
+
+Tema com `question` mostra o link para `#x-<tema>`. O botão procura nos documentos salvos dos autores do tema (`reader_search_documents`) e nos 500 itens mais recentes do Feed, pesquisa na web (capability `sample` com `webSearch`) e dá notas com o Claude. Nada é gravado. A chamada com busca recebe só tema, pergunta e nomes dos autores.
