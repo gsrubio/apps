@@ -60,6 +60,9 @@
   .option.right{border-color:var(--accent);border-width:2px;opacity:1}
   .option.wrong{border-color:var(--danger);border-width:2px;opacity:1}
   summary{cursor:pointer}
+  .figure{margin:12px 0}
+  .figure img{display:block;max-width:100%;height:auto;margin:0 auto;background:#fff;border-radius:6px;padding:4px}
+  .figure figcaption{font-size:.9rem;opacity:.75;margin-top:4px}
   .originals{margin-top:8px}
   .originals > summary{color:var(--accent);padding:6px 0}
   .originals blockquote{border-left:3px solid var(--mark);padding-left:10px;font-size:.95rem}
@@ -443,6 +446,10 @@ function authorQuote(a, h, q){
   return el("div",null, el("blockquote",null, marked(h.text,q)), h.note ? el("div",{class:"note"}, marked(h.note,q)) : null,
     x ? el("div",{class:"meta"}, articleLinks(x, labels(a))) : null);
 }
+// figura guardada como asset do artefato; o id é o ponteiro durável
+const figure = (a, f, L) => /^[\w-]+$/.test(f.id) ? el("figure",{class:"figure"},
+  el("img",{src:`/_blob/${f.id}`, alt:f.caption, loading:"lazy"}),
+  el("figcaption",null, f.caption, " ", articleLinks(article(a,f.a),L))) : null;
 function authorView(a){
   const L = labels(a), fresh = state.fresh[a.id] || [];
   return [el("div",{class:"stack", lang:a.lang === "en" ? "en" : "pt-BR"},
@@ -455,6 +462,7 @@ function authorView(a){
       el("summary",{class:"title"}, t.title),
       t.summary.length ? [el("h3",null,L.mine), t.summary.map(p => el("p",null,p))] : null,
       el("div",{class:"context"}, el("h3",null,L.context), t.context.map(p => el("p",null,p))),
+      (t.images || []).map(f => figure(a,f,L)),
       el("ul",null, t.points.map(p => el("li",null,p))),
       el("p",{class:"note"}, `${L.apply}: ${t.apply}`),
       t.highlights.length ? el("details",{class:"originals"}, el("summary",null, L.originals(t.highlights.length)),
@@ -471,6 +479,7 @@ function authorMarkdown(a){
   const L = labels(a), link = x => `[${x.title}](${x.url}) ([Reader](${x.reader}))`;
   return [`# ${L.synth}: ${a.author}`, ...a.intro, ...a.themes.map(t => [`## ${t.title}`,
     t.summary.length ? `### ${L.mine}\n\n${t.summary.join("\n\n")}` : "", `### ${L.context}\n\n${t.context.join("\n\n")}`,
+    ...(t.images || []).map(f => `![${f.caption}](${f.src})\n\n— ${link(article(a,f.a))}`),
     t.points.map(p => "- " + p).join("\n"), `${L.apply}: ${t.apply}`,
     ...t.highlights.map(h => `> ${h.text.replace(/\n/g,"\n> ")}\n\n— ${link(article(a,h.a))}`)].filter(Boolean).join("\n\n")),
     `## ${L.evolution}`, ...a.evolution, `## ${L.all_articles}`, a.scope, a.articles.map(x => "- " + link(x)).join("\n")].filter(Boolean).join("\n\n");
