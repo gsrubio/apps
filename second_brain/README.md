@@ -11,7 +11,7 @@ Biblioteca de destaques e notas de livros, guias de estudo e sínteses por autor
   "db": {"rules": [{"path": "", "read": "owner", "write": "owner"}]},
   "mcp": {"servers": [
     {"server": "Readwise", "tools": ["readwise_list_highlights"]},
-    {"server": "Google Drive", "tools": ["create_file"]}
+    {"server": "Google Drive", "tools": ["create_file", "search_files"]}
   ]},
   "downloads": true
 }
@@ -19,7 +19,7 @@ Biblioteca de destaques e notas de livros, guias de estudo e sínteses por autor
 
 ## Backup
 
-Aba Backup: baixar JSON (restaurável) ou Markdown, ou salvar o JSON no Google Drive.
+Aba Backup: baixar JSON (restaurável) ou Markdown, ou salvar o JSON no Google Drive, na pasta “Segundo cérebro - backup” (criada se não existir). Cada backup gera um arquivo novo: o conector não permite regravar o conteúdo de um arquivo.
 
 ## Guias de estudo
 

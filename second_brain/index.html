@@ -307,13 +307,25 @@ async function exportFile(kind){
     say("Arquivo salvo."); render();
   } catch (e){ say(explain(e,"download"), true); }
 }
+const DRIVE_FOLDER = "Segundo cérebro - backup", FOLDER_TYPE = "application/vnd.google-apps.folder";
+// procura a pasta a cada backup: se o usuário apagar a antiga, uma nova é criada
+async function driveFolder(){
+  const found = (await mcp.callTool("Google Drive","search_files",{excludeContentSnippets:true,
+    query:`title = '${DRIVE_FOLDER}' and mimeType = '${FOLDER_TYPE}' and owner = 'me' and trashed = false`})).payload;
+  const old = found?.files?.[0]?.id;
+  if (old) return old;
+  const id = (await mcp.callTool("Google Drive","create_file",{title:DRIVE_FOLDER, contentMimeType:FOLDER_TYPE})).payload?.id;
+  if (!id) throw new Error("Não foi possível criar a pasta de backup.");
+  return id;
+}
 async function exportDrive(btn){
   btn.disabled = true; say("Enviando para o Google Drive…");
   try {
-    await mcp.callTool("Google Drive","create_file",{title:`segundo-cerebro-${stamp()}.json`,
+    const parentId = await driveFolder();
+    await mcp.callTool("Google Drive","create_file",{parentId, title:`segundo-cerebro-${stamp()}.json`,
       textContent:JSON.stringify(backupData()), contentMimeType:"application/json", disableConversionToGoogleType:true});
     await markBackup();
-    say("Backup salvo no seu Google Drive."); render();
+    say(`Backup salvo no Google Drive, na pasta “${DRIVE_FOLDER}”.`); render();
   } catch (e){
     say(explain(e,"Google Drive") + " Antes de repetir, veja no Drive se o arquivo já foi criado.", true);
     btn.disabled = false;
