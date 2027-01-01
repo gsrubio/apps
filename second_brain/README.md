@@ -30,3 +30,7 @@ Ficam na coleção `guides` do banco. O texto do guia (resumo, flashcards, quiz,
 Ficam na coleção `authors` do banco (`authors/{slug}`), escritas na língua dos artigos. Substituem a importação artigo por artigo: `themes[]` separa `summary` (dos destaques) de `context` (dos artigos completos), cada destaque aponta para o artigo (`a` → `articles[].k`), e `through` é a data usada para avisar sobre destaques mais novos. São escritas fora da página; não há botão para gerar.
 
 Figuras: um tema pode ter `images[]` (`id` do asset do artefato, `src` original, `caption`, `a` → `articles[].k`). Exige a capability `assets`. As imagens são enviadas por fora da página; o backup JSON guarda só os ids, não os arquivos. O servidor do Medium recusa download automático, então só há figuras de outras fontes.
+
+## Temas
+
+Coleção `topics`: `{id, name, order, authors:[{id, role:"main"|"secondary", sections?}], guides:[bookId]}`. A Biblioteca abre agrupada por tema. Um autor secundário com `sections` (posição das seções na síntese, a partir de 1) abre só essas seções (`#s-<tema>--<autor>`). Os temas são editados por fora da página.

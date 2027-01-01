@@ -63,6 +63,7 @@
   .figure{margin:12px 0}
   .figure img{display:block;max-width:100%;height:auto;margin:0 auto;background:#fff;border-radius:6px;padding:4px}
   .figure figcaption{font-size:.9rem;opacity:.75;margin-top:4px}
+  .topic{margin-top:18px}
   .originals{margin-top:8px}
   .originals > summary{color:var(--accent);padding:6px 0}
   .originals blockquote{border-left:3px solid var(--mark);padding-left:10px;font-size:.95rem}
@@ -96,7 +97,7 @@ const TYPE_NAMES = {books:"Livro", articles:"Artigo", tweets:"Tweet", podcasts:"
 const DICT_NOTE = /^\s*[^\n()]{1,40}\((?:noun|proper noun|verb|phrasal verb|adjective|adverb|preposition|pronoun|conjunction|interjection|determiner|article|abbreviation|idiom)\b[^)\n]*\)/i;
 const cleanNote = n => DICT_NOTE.test(n || "") ? "" : n || "";
 
-const state = {sources:new Map(), guides:new Map(), authors:new Map(), fresh:{}, study:null, loaded:false, lastBackup:null, q:"", type:"", tag:"", author:"",
+const state = {sources:new Map(), guides:new Map(), authors:new Map(), topics:new Map(), fresh:{}, study:null, loaded:false, lastBackup:null, q:"", type:"", tag:"", author:"",
   scan:null, scanning:false, stop:false, picked:new Set(), pickFilter:""};
 let db = null, mcp = null, downloads = null;
 
@@ -164,6 +165,8 @@ async function load(){
   state.guides = new Map(guides.docs.map(d => [d.id, d.data()]));
   const authors = await db.collection("authors").limit(1000).get();
   state.authors = new Map(authors.docs.map(d => [d.id, d.data()]));
+  const topics = await db.collection("topics").limit(1000).get();
+  state.topics = new Map(topics.docs.map(d => [d.id, d.data()]));
   const f = await db.doc("meta/fresh").get();
   state.fresh = f.exists ? f.data().items : {};
   const b = await db.doc("meta/backup").get();
@@ -276,7 +279,7 @@ async function saveMany(list, label){
 /* ---------- backup ---------- */
 function backupData(){
   return {app:"segundo-cerebro", version:1, exportedAt:new Date().toISOString(),
-    sources:[...state.sources.values()].map(({parts, ...s}) => s), guides:[...state.guides.values()], authors:[...state.authors.values()]};
+    sources:[...state.sources.values()].map(({parts, ...s}) => s), guides:[...state.guides.values()], authors:[...state.authors.values()], topics:[...state.topics.values()]};
 }
 function markdown(){
   const quote = t => String(t).split("\n").map(l => "> " + l).join("\n");
@@ -336,12 +339,14 @@ async function importFile(file){
     const d = JSON.parse(await file.text());
     const ok = d && d.app === "segundo-cerebro" && Array.isArray(d.sources) && d.sources.every(s =>
       /^[\w-]+$/.test(s.id) && typeof s.title === "string" && Array.isArray(s.tags) && Array.isArray(s.highlights));
-    const guides = d && d.guides || [], authors = d && d.authors || [];
+    const guides = d && d.guides || [], authors = d && d.authors || [], topics = d && d.topics || [];
     if (!ok || !guides.every(g => /^[\w-]+$/.test(g.bookId) && [g.chapters,g.cards,g.quiz,g.glossary].every(Array.isArray)) ||
-        !authors.every(a => /^[\w-]+$/.test(a.id) && typeof a.author === "string" && [a.intro,a.evolution,a.themes,a.articles].every(Array.isArray)))
+        !authors.every(a => /^[\w-]+$/.test(a.id) && typeof a.author === "string" && [a.intro,a.evolution,a.themes,a.articles].every(Array.isArray)) ||
+        !topics.every(t => /^[\w-]+$/.test(t.id) && typeof t.name === "string" && Array.isArray(t.guides) && Array.isArray(t.authors) && t.authors.every(x => /^[\w-]+$/.test(x.id))))
       throw new Error("Esse arquivo não é um backup deste app.");
     for (const a of authors){ await db.doc(`authors/${a.id}`).set(a); state.authors.set(a.id, a); }
     for (const g of guides){ await db.doc(`guides/${g.bookId}`).set(g); state.guides.set(g.bookId, g); }
+    for (const t of topics){ await db.doc(`topics/${t.id}`).set(t); state.topics.set(t.id, t); }
     if (await saveMany(d.sources, "Restaurando")) render();
   } catch (e){ say(e.message, true); }
 }
@@ -462,15 +467,8 @@ function authorQuote(a, h, q){
 const figure = (a, f, L) => /^[\w-]+$/.test(f.id) ? el("figure",{class:"figure"},
   el("img",{src:`/_blob/${f.id}`, alt:f.caption, loading:"lazy"}),
   el("figcaption",null, f.caption, " ", articleLinks(article(a,f.a),L))) : null;
-function authorView(a){
-  const L = labels(a), fresh = state.fresh[a.id] || [];
-  return [el("div",{class:"stack", lang:a.lang === "en" ? "en" : "pt-BR"},
-    el("p",null, el("a",{href:"#biblioteca"},"← Voltar")),
-    el("h2",null,`${L.synth}: ${a.author}`),
-    el("div",{class:"meta"}, L.basis(a.articles.length, highlightTotal(a))),
-    fresh.length ? el("div",{class:"notice"}, L.fresh(fresh.length), el("ul",null, fresh.map(t => el("li",null,t)))) : null,
-    a.intro.map(t => el("p",null,t)),
-    a.themes.map((t,i) => el("details",{class:"card", "data-type":"articles", open:i === 0},
+function themeBlock(a, t, L, open){
+  return el("details",{class:"card", "data-type":"articles", open},
       el("summary",{class:"title"}, t.title),
       t.summary.length ? [el("h3",null,L.mine), t.summary.map(p => el("p",null,p))] : null,
       el("div",{class:"context"}, el("h3",null,L.context), t.context.map(p => el("p",null,p))),
@@ -480,7 +478,25 @@ function authorView(a){
       t.highlights.length ? el("details",{class:"originals"}, el("summary",null, L.originals(t.highlights.length)),
         el("div",{class:"stack"}, t.highlights.map(h => authorQuote(a,h,"")))) : null,
       el("details",{class:"originals"}, el("summary",null, `${L.inTheme} (${t.articles.length})`),
-        el("ul",null, t.articles.map(k => el("li",null, articleLinks(article(a,k),L))))))),
+        el("ul",null, t.articles.map(k => el("li",null, articleLinks(article(a,k),L))))));
+}
+function topicAuthorView(a, topic, sections){
+  const L = labels(a);
+  return [el("div",{class:"stack", lang:a.lang === "en" ? "en" : "pt-BR"},
+    el("p",null, el("a",{href:"#biblioteca"},"← Voltar")),
+    el("h2",null,`${L.synth}: ${a.author}`),
+    el("p",{class:"meta", lang:"pt-BR"}, `Só as seções ligadas a ${topic.name}. `, el("a",{href:`#a-${a.id}`},"Ver a síntese completa")),
+    sections.map((n,i) => a.themes[n-1] ? themeBlock(a, a.themes[n-1], L, i === 0) : null))];
+}
+function authorView(a){
+  const L = labels(a), fresh = state.fresh[a.id] || [];
+  return [el("div",{class:"stack", lang:a.lang === "en" ? "en" : "pt-BR"},
+    el("p",null, el("a",{href:"#biblioteca"},"← Voltar")),
+    el("h2",null,`${L.synth}: ${a.author}`),
+    el("div",{class:"meta"}, L.basis(a.articles.length, highlightTotal(a))),
+    fresh.length ? el("div",{class:"notice"}, L.fresh(fresh.length), el("ul",null, fresh.map(t => el("li",null,t)))) : null,
+    a.intro.map(t => el("p",null,t)),
+    a.themes.map((t,i) => themeBlock(a, t, L, i === 0)),
     el("h2",null,L.evolution), a.evolution.map(t => el("p",null,t)),
     el("h2",null,`${L.all_articles} (${a.articles.length})`),
     a.scope ? el("p",{class:"meta"}, a.scope) : null,
@@ -515,13 +531,48 @@ function authorHits(q){
   return {themes, quotes};
 }
 
+/* ---------- temas ---------- */
+const ROLES = {main:"Autor principal", secondary:"Autor secundário"};
+function topicAuthorCard(t, x){
+  const a = state.authors.get(x.id);
+  if (x.role !== "secondary" || !x.sections) return el("div",{class:"stack"}, el("div",{class:"meta"}, ROLES[x.role] || ROLES.main), authorCard(a));
+  return el("div",{class:"stack"}, el("div",{class:"meta"}, ROLES.secondary),
+    el("a",{class:"card", "data-type":"articles", href:`#s-${t.id}--${a.id}`},
+      el("div",{class:"title"}, `${labels(a).synth}: ${a.author}`),
+      el("div",{class:"meta"}, `${plural(x.sections.length,"seção","seções")} deste tema`)));
+}
+// temas com o que passa nos filtros; o que não está em tema nenhum vai para "Sem tema"
+function topicSections(){
+  if (state.tag) return [];
+  const filtering = !!(state.type || state.author);
+  const okAuthor = a => a && (!state.type || state.type === "articles") && (!state.author || a.author === state.author);
+  const okGuide = g => g && (!state.type || state.type === "books") && (!state.author || g.author === state.author);
+  const out = [], usedA = new Set(), usedG = new Set();
+  for (const t of [...state.topics.values()].sort((a,b) => (a.order || 0) - (b.order || 0))){
+    t.authors.forEach(x => usedA.add(x.id)); t.guides.forEach(id => usedG.add(id));
+    const authors = t.authors.filter(x => okAuthor(state.authors.get(x.id)))
+      .sort((a,b) => (a.role === "secondary") - (b.role === "secondary"));
+    const guides = t.guides.map(id => state.guides.get(id)).filter(okGuide);
+    if (filtering && !authors.length && !guides.length) continue;
+    out.push(el("section",{class:"stack topic"}, el("h2",null,t.name),
+      authors.map(x => topicAuthorCard(t,x)), guides.map(guideCard),
+      !authors.length && !guides.length ? el("p",{class:"meta"},"Sem autores por enquanto.") : null));
+  }
+  const rest = [...[...state.authors.values()].filter(a => !usedA.has(a.id) && okAuthor(a)).map(authorCard),
+    ...[...state.guides.entries()].filter(([id,g]) => !usedG.has(id) && okGuide(g)).map(([,g]) => guideCard(g))];
+  if (rest.length) out.push(el("section",{class:"stack topic"}, state.topics.size ? el("h2",null,"Sem tema") : null, rest));
+  return out;
+}
 function libraryResults(){
   const q = norm(state.q.trim());
   const all = [...state.sources.values()].filter(s =>
     (!state.type || s.type === state.type) && (!state.author || s.author === state.author) &&
     (!state.tag || s.tags.includes(state.tag) || s.highlights.some(h => h.tags.includes(state.tag))))
     .sort((a,b) => a.title.localeCompare(b.title));
-  if (!q) return all.length ? all.map(s => sourceCard(s)) : state.sources.size ? [el("p",null,"Nada com esses filtros.")] : [];
+  if (!q){
+    const out = [...topicSections(), ...all.map(s => sourceCard(s))];
+    return out.length ? out : [el("p",null,"Nada com esses filtros.")];
+  }
   const synth = authorHits(q);
   const titles = all.filter(s => norm(s.title + " " + s.author).includes(q));
   const hits = [];
@@ -542,8 +593,7 @@ function select(id, label, key, options){
 function libraryView(){
   const all = [...state.sources.values()];
   const authors = [...state.authors.values()];
-  const guides = [...authors.map(authorCard), ...[...state.guides.values()].map(guideCard)];
-  if (!all.length && !authors.length) return [el("div",{class:"stack"}, guides), el("p",null,"Sua biblioteca está vazia. Comece trazendo alguns livros do Readwise."),
+  if (!all.length && !authors.length) return [el("div",{class:"stack"}, [...state.guides.values()].map(guideCard)), el("p",null,"Sua biblioteca está vazia. Comece trazendo alguns livros do Readwise."),
     el("div",{class:"row"}, el("button",{class:"primary", onclick:() => location.hash = "importar"},"Importar do Readwise"))];
   const uniq = a => [...new Set(a)].filter(Boolean).sort((x,y) => x.localeCompare(y)).map(v => [v,v]);
   const old = !state.lastBackup || Date.now() - Date.parse(state.lastBackup) > BACKUP_DAYS * 864e5;
@@ -553,10 +603,9 @@ function libraryView(){
     el("input",{type:"search", id:"q", placeholder:"Buscar em destaques, notas, títulos e autores", "aria-label":"Buscar", value:state.q,
       oninput:e => { state.q = e.target.value; $("results").replaceChildren(...libraryResults().filter(Boolean)); }}),
     el("div",{class:"row filters"},
-      select("f-type","Todos os tipos","type", uniq([...all.map(s => s.type), ...authors.map(() => "articles")]).map(([v]) => [v, TYPE_NAMES[v] || v])),
-      select("f-author","Todos os autores","author", uniq([...all.map(s => s.author), ...authors.map(a => a.author)])),
+      select("f-type","Todos os tipos","type", uniq([...all.map(s => s.type), ...authors.map(() => "articles"), ...[...state.guides.values()].map(() => "books")]).map(([v]) => [v, TYPE_NAMES[v] || v])),
+      select("f-author","Todos os autores","author", uniq([...all.map(s => s.author), ...authors.map(a => a.author), ...[...state.guides.values()].map(g => g.author)])),
       select("f-tag","Todas as tags","tag", uniq(all.flatMap(s => [...s.tags, ...s.highlights.flatMap(h => h.tags)])))),
-    guides.length ? el("div",{class:"stack filters"}, guides) : null,
     el("div",{class:"stack", id:"results"}, libraryResults())];
 }
 function sourceView(s){
@@ -639,12 +688,14 @@ function render(){
   const h = location.hash.slice(1) || "biblioteca";
   const source = h.startsWith("f-") ? state.sources.get(h.slice(2)) : null;
   const guide = h.startsWith("g-") ? state.guides.get(h.slice(2)) : null;
-  const author = h.startsWith("a-") ? state.authors.get(h.slice(2)) : null;
+  const [tid, aid] = h.startsWith("s-") ? h.slice(2).split("--") : [];
+  const topic = state.topics.get(tid), sections = topic?.authors.find(x => x.id === aid)?.sections;
+  const author = h.startsWith("a-") ? state.authors.get(h.slice(2)) : sections ? state.authors.get(aid) : null;
   const page = author ? "autor" : guide ? "guia" : source ? "fonte" : ["importar","backup"].includes(h) ? h : "biblioteca";
   document.querySelectorAll("[data-nav]").forEach(a => a.toggleAttribute("aria-current", false));
   const cur = document.querySelector(`[data-nav="${page}"]`); if (cur) cur.setAttribute("aria-current","page");
   if (!state.loaded) return;
-  const view = page === "autor" ? authorView(author) : page === "guia" ? guideView(guide) : page === "fonte" ? sourceView(source) : page === "importar" ? importView()
+  const view = page === "autor" ? (sections ? topicAuthorView(author, topic, sections) : authorView(author)) : page === "guia" ? guideView(guide) : page === "fonte" ? sourceView(source) : page === "importar" ? importView()
     : page === "backup" ? backupView() : libraryView();
   $("view").replaceChildren(...view.filter(Boolean));
   updatePickButton();
